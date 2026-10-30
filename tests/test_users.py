@@ -10,6 +10,7 @@ from app.error_codes import ErrorCode
 from app.exceptions import ERROR_HTTP_STATUS
 from app.main import app
 from app.models.user import User
+from app.schemas.users import UserRead
 from tests.constants import TEST_PASSWORD, USER_EMAIL
 from tests.helpers import assert_business_error, login_body
 
@@ -176,3 +177,22 @@ async def test_force_logout_route_documents_error_responses() -> None:
         assert schema['schema']['$ref'].endswith('ErrorResponse'), (
             f'Статус {status_key} не ссылается на ErrorResponse.'
         )
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_profile_return_correct_profile(
+    async_client: httpx.AsyncClient,
+    user_header: dict[str, str],
+    user: User,
+) -> None:
+    """Ответ успешен и содержит данные текущего профиля."""
+    response = await async_client.get(
+        f'{API_PREFIX}/users/me',
+        headers=user_header,
+    )
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data['id'] == str(user.id)
+    assert set(data) == set(UserRead.model_fields)
+    assert 'password_hash' not in data
+    assert 'token_version' not in data

@@ -2,10 +2,14 @@ import uuid
 
 from fastapi import APIRouter, status
 
-from app.api.responses import FORCE_LOGOUT_RESPONSES
-from app.auth.dependencies import AdminUser
+from app.api.responses import (
+    FORCE_LOGOUT_RESPONSES,
+    PROTECTED_RESPONSES,
+)
+from app.auth.dependencies import AdminUser, CurrentUserDep
 from app.database import SessionDep
 from app.logging_config import get_logger
+from app.schemas.users import UserRead
 from app.services.auth import force_logout
 
 router = APIRouter()
@@ -37,3 +41,13 @@ async def force_logout_user(
         admin.id,
         user_id,
     )
+
+
+@router.get(
+    '/me',
+    response_model=UserRead,
+    responses=PROTECTED_RESPONSES,
+)
+async def get_current_user_profile(user: CurrentUserDep) -> UserRead:
+    """Возвращает профиль текущего пользователя."""
+    return UserRead.model_validate(user)
