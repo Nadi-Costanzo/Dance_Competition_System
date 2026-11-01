@@ -1,14 +1,18 @@
 import uuid
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
 from app.api.responses import (
+    ADMIN_ONLY_RESPONSES,
     FORCE_LOGOUT_RESPONSES,
     PROTECTED_RESPONSES,
 )
-from app.auth.dependencies import AdminUser, CurrentUserDep
+from app.auth.dependencies import AdminUser, CurrentUserDep, require_admin
+from app.constants import UserRole
+from app.crud.user import get_users
 from app.database import SessionDep
 from app.logging_config import get_logger
+from app.models.user import User
 from app.schemas.users import UserRead
 from app.services.auth import force_logout
 
@@ -51,3 +55,30 @@ async def force_logout_user(
 async def get_current_user_profile(user: CurrentUserDep) -> UserRead:
     """Возвращает профиль текущего пользователя."""
     return UserRead.model_validate(user)
+
+
+@router.get(
+    '',
+    response_model=list[UserRead],
+    responses=ADMIN_ONLY_RESPONSES,
+    dependencies=[Depends(require_admin)],
+)
+async def get_users_list(
+    session: SessionDep,
+    role: UserRole | None = None,
+    is_active: bool | None = None,
+    is_certified_judge: bool | None = None,
+) -> list[User]:
+    """Возвращает список пользователей.
+
+    Аргументы:
+        `role` - роль пользователя
+        `is_active` - флаг активности
+        `is_certified_judge` - флаг квалифицированного судьи
+    """
+    return await get_users(
+        session=session,
+        role=role,
+        is_active=is_active,
+        is_certified_judge=is_certified_judge,
+    )

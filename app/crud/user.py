@@ -5,12 +5,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import FIRST_ADMIN_EMAIL, UserRole
 from app.models.user import User
+from app.utils.normalize import normalize_for_matching
 
 
 async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
     """Возвращает пользователя с указанным адресом или None."""
     result = await session.scalars(select(User).where(User.email == email))
     return result.first()
+
+
+async def get_users(
+    session: AsyncSession,
+    role: UserRole | None = None,
+    is_active: bool | None = None,
+    is_certified_judge: bool | None = None,
+) -> list[User]:
+    """Возвращает список пользователей."""
+    query = select(User)
+    if role is not None:
+        query = query.where(User.role == role)
+    if is_active is not None:
+        query = query.where(User.is_active == is_active)
+    if is_certified_judge is not None:
+        query = query.where(User.is_certified_judge == is_certified_judge)
+    result = await session.scalars(query)
+    return sorted(
+        result,
+        key=lambda user: (
+            normalize_for_matching(user.surname),
+            normalize_for_matching(user.name),
+            normalize_for_matching(user.patronymic or ''),
+            user.id,
+        ),
+    )
 
 
 async def increment_token_version(
