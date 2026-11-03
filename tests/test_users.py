@@ -11,7 +11,7 @@ from app.exceptions import ERROR_HTTP_STATUS
 from app.main import app
 from app.models.user import User
 from app.schemas.users import UserRead
-from app.utils.normalize import normalize_for_matching
+from app.utils.normalize import normalize_for_display, normalize_for_matching
 from tests.constants import TEST_PASSWORD, USER_EMAIL
 from tests.helpers import assert_business_error, login_body
 
@@ -549,3 +549,18 @@ async def test_get_users_rejects_unknown_role(
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     data = response.json()
     assert isinstance(data['detail'], list)
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        pytest.param('СМИрнова', 'СМИрнова', id='preserves_case'),
+        pytest.param('Ёшкин', 'Ёшкин', id='preserves_yo'),
+        pytest.param('Иванов.', 'Иванов', id='removes_dot'),
+        pytest.param('  О’Брайен  ', "О'Брайен", id='normalizes_apostrophe'),
+        pytest.param('Иван  Иванович', 'Иван Иванович', id='collapses_spaces'),
+    ],
+)
+def test_normalize_for_display(value: str, expected: str) -> None:
+    """Нормализация отображаемого ФИО сохраняет регистр и ё."""
+    assert normalize_for_display(value) == expected

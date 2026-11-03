@@ -26,3 +26,15 @@ def normalize_for_matching(value: str) -> str:
     """
     value = value.lower().replace('ё', 'е').translate(_FIO_TRANSLATION)
     return ' '.join(value.split())
+
+
+def normalize_for_display(value: str) -> str:
+    """Принимает строку, возвращает нормализованное ФИО.
+
+    - Сохраняет регистр букв и ё;
+    - Убирает пробелы по краям и схлопывает повторные внутренние;
+    - Удаляет точки и запятые;
+    - Приводит типографские апострофы и тире к обычным ' и -.
+    """
+    value = value.translate(_FIO_TRANSLATION)
+    return ' '.join(value.split())
