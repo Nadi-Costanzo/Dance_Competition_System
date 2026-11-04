@@ -108,3 +108,33 @@ async def add_first_admin(session: AsyncSession, password_hash: str) -> User:
     session.add(admin)
     await session.flush()
     return admin
+
+
+async def add_user(
+    session: AsyncSession,
+    email: str,
+    password_hash: str,
+    surname: str,
+    name: str,
+    patronymic: str | None = None,
+    role: UserRole = UserRole.USER,
+    is_certified_judge: bool = False,
+    judge_category: str | None = None,
+) -> User:
+    """Добавляет запись пользователя и делает flush.
+
+    Проверки и фиксацию транзакции выполняет вызывающий слой.
+    """
+    user = User(
+        email=email,
+        password_hash=password_hash,
+        surname=surname,
+        name=name,
+        patronymic=patronymic,
+        role=role,
+        is_certified_judge=is_certified_judge,
+        judge_category=judge_category,
+    )
+    session.add(user)
+    await session.flush()
+    return user

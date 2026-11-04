@@ -43,6 +43,10 @@ LIBRARY_LOGGER_NAMES = ('sqlalchemy', 'httpx', 'httpcore')
 SYSTEM_LOGGER_NAMES = ('uvicorn', 'uvicorn.error', 'uvicorn.access')
 """Логгеры uvicorn, порог логирования которых задается в settings."""
 
+# STRING_FIELDS
+STRING_MIN_LENGTH: int = 1
+"""Минимальная длина строковых полей."""
+
 # USERS
 EMAIL_MAX_LENGTH: int = 255
 """Максимальная длина email."""
@@ -55,6 +59,9 @@ FIO_MAX_LENGTH: int = 30
 
 ROLE_MAX_LENGTH: int = 10
 """Используется в моделях User и ClubMembership."""
+
+USER_FIO_PATTERN: str = r"^[А-Яа-яЁё' -]+$"
+"""Допустимые символы в нормализованном ФИО пользователя."""
 
 
 class UserRole(StrEnum):
@@ -151,3 +158,6 @@ FIRST_ADMIN_EMAIL: str = 'admin@dcs.example'
 
 FIRST_ADMIN_PASSWORD_FILE: Path = Path('admin_password.txt')
 """Файл с временным паролем первого администратора."""
+
+USERS_PASSWORD_FILE: Path = Path('users_password.txt')
+"""Файл для хранения паролей для создаваемых пользователей."""

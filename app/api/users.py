@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, status
 from app.api.responses import (
     ADMIN_ONLY_RESPONSES,
     FORCE_LOGOUT_RESPONSES,
+    POST_USERS_RESPONSES,
     PROTECTED_RESPONSES,
 )
 from app.auth.dependencies import AdminUser, CurrentUserDep, require_admin
@@ -13,8 +14,9 @@ from app.crud.user import get_users
 from app.database import SessionDep
 from app.logging_config import get_logger
 from app.models.user import User
-from app.schemas.users import UserRead
+from app.schemas.users import UserCreate, UserRead
 from app.services.auth import force_logout
+from app.services.users import create_user as create_user_service
 
 router = APIRouter()
 
@@ -81,4 +83,28 @@ async def get_users_list(
         role=role,
         is_active=is_active,
         is_certified_judge=is_certified_judge,
+    )
+
+
+@router.post(
+    '',
+    status_code=status.HTTP_201_CREATED,
+    response_model=UserRead,
+    responses=POST_USERS_RESPONSES,
+    dependencies=[Depends(require_admin)],
+)
+async def create_user(
+    user_data: UserCreate,
+    session: SessionDep,
+) -> User:
+    """Создаёт нового пользователя."""
+    return await create_user_service(
+        session=session,
+        email=user_data.email,
+        surname=user_data.surname,
+        name=user_data.name,
+        patronymic=user_data.patronymic,
+        role=user_data.role,
+        is_certified_judge=user_data.is_certified_judge,
+        judge_category=user_data.judge_category,
     )

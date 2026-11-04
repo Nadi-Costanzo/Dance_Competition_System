@@ -1,16 +1,22 @@
+import json
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.services.users as users_service
 from app.constants import API_PREFIX, UserRole
 from app.error_codes import ErrorCode
 from app.exceptions import ERROR_HTTP_STATUS
 from app.main import app
 from app.models.user import User
 from app.schemas.users import UserRead
+from app.services.users import _append_user_password
 from app.utils.normalize import normalize_for_display, normalize_for_matching
 from tests.constants import TEST_PASSWORD, USER_EMAIL
 from tests.helpers import assert_business_error, login_body
@@ -564,3 +570,414 @@ async def test_get_users_rejects_unknown_role(
 def test_normalize_for_display(value: str, expected: str) -> None:
     """Нормализация отображаемого ФИО сохраняет регистр и ё."""
     assert normalize_for_display(value) == expected
+
+
+def test_append_user_password(tmp_path: Path) -> None:
+    """Записи добавляются в файл и сохраняют специальные символы."""
+    password_file = tmp_path / 'passwords.txt'
+
+    _append_user_password(
+        user_id=uuid.uuid4(),
+        email='first@example.com',
+        role=UserRole.USER,
+        password='first|pass\nword',
+        action='created',
+        password_file=password_file,
+    )
+    _append_user_password(
+        user_id=uuid.uuid4(),
+        email='second@example.com',
+        role=UserRole.ADMIN,
+        password='second-password',
+        action='created',
+        password_file=password_file,
+    )
+
+    lines = password_file.read_text(encoding='utf-8').splitlines()
+    assert len(lines) == 2
+
+    first, second = (json.loads(line) for line in lines)
+    assert first['email'] == 'first@example.com'
+    assert first['password'] == 'first|pass\nword'
+    assert first['role'] == UserRole.USER.value
+    assert first['action'] == 'created'
+    assert second['email'] == 'second@example.com'
+    assert second['password'] == 'second-password'
+
+
+@pytest.mark.asyncio
+async def test_create_user(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Администратор создаёт пользователя; пароль записывается в файл."""
+    test_password_file = tmp_path / 'users_password.txt'
+
+    def append_to_test_file(
+        user_id: uuid.UUID,
+        email: str,
+        role: UserRole,
+        password: str,
+        action: str,
+        password_file: Path,
+    ) -> None:
+        password_file = test_password_file
+        _append_user_password(
+            user_id=user_id,
+            email=email,
+            role=role,
+            password=password,
+            action=action,
+            password_file=password_file,
+        )
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        append_to_test_file,
+    )
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json={
+            'email': '  NEW.USER@example.com  ',
+            'surname': '  Ёжова.  ',
+            'name': '  Анна  ',
+            'patronymic': '   ',
+        },
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    data = response.json()
+    user = UserRead.model_validate(data)
+    assert user.email == 'new.user@example.com'
+    assert user.surname == 'Ёжова'
+    assert user.name == 'Анна'
+    assert user.patronymic is None
+    assert user.role == UserRole.USER
+    assert 'password_hash' not in data
+    assert 'token_version' not in data
+    assert 'generated_password' not in data
+
+    lines = test_password_file.read_text(encoding='utf-8').splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+
+    assert record['user_id'] == str(user.id)
+    assert record['email'] == user.email
+    assert record['role'] == UserRole.USER.value
+    assert record['action'] == 'created'
+
+    login_response = await async_client.post(
+        f'{API_PREFIX}/auth/login',
+        json=login_body(user.email, record['password']),
+    )
+    assert login_response.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        pytest.param('surname', '   ', id='empty-surname'),
+        pytest.param('name', '...', id='empty-name-after-normalization'),
+        pytest.param('surname', 'Ivanov', id='latin-surname'),
+        pytest.param('name', 'Анна1', id='digit-in-name'),
+        pytest.param('surname', 'А' * 31, id='surname-too-long'),
+        pytest.param('patronymic', 123, id='non-string-patronymic'),
+        pytest.param('email', 'not-an-email', id='invalid-email'),
+        pytest.param('password', 'secret', id='extra-field'),
+    ],
+)
+async def test_create_user_rejects_invalid_input(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: object,
+) -> None:
+    """Некорректный запрос отклоняется до записи пароля."""
+
+    def unexpected_write(*args: object, **kwargs: object) -> None:
+        pytest.fail('Некорректный запрос дошёл до записи файла')
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        unexpected_write,
+    )
+
+    body: dict[str, object] = {
+        'email': 'new.user@example.com',
+        'surname': 'Иванова',
+        'name': 'Анна',
+    }
+    body[field] = value
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json=body,
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert isinstance(response.json()['detail'], list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('authenticated', 'error_code', 'detail'),
+    [
+        pytest.param(
+            False,
+            ErrorCode.INVALID_TOKEN,
+            None,
+            id='no-token',
+        ),
+        pytest.param(
+            True,
+            ErrorCode.ACCESS_DENIED,
+            'Требуются права администратора',
+            id='regular-user',
+        ),
+    ],
+)
+async def test_create_user_requires_admin(
+    async_client: httpx.AsyncClient,
+    user_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    authenticated: bool,
+    error_code: ErrorCode,
+    detail: str | None,
+) -> None:
+    """Создание пользователя доступно только администратору."""
+
+    def unexpected_write(*args: object, **kwargs: object) -> None:
+        pytest.fail('Запрос без прав дошёл до записи файла')
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        unexpected_write,
+    )
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=user_header if authenticated else {},
+        json={
+            'email': 'new.user@example.com',
+            'surname': 'Иванова',
+            'name': 'Анна',
+        },
+    )
+
+    assert_business_error(response, error_code, detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('case', 'error_code'),
+    [
+        pytest.param(
+            'duplicate_email',
+            ErrorCode.EMAIL_ALREADY_EXISTS,
+            id='duplicate-email',
+        ),
+        pytest.param(
+            'category_without_certification',
+            ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
+            id='category-without-certification',
+        ),
+    ],
+)
+async def test_create_user_rejects_business_errors(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    error_code: ErrorCode,
+) -> None:
+    """Бизнес-ошибки отклоняют создание до записи файла."""
+
+    def unexpected_write(*args: object, **kwargs: object) -> None:
+        pytest.fail('Отклонённый запрос дошёл до записи файла')
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        unexpected_write,
+    )
+
+    body: dict[str, object] = {
+        'email': 'new.user@example.com',
+        'surname': 'Иванова',
+        'name': 'Анна',
+    }
+
+    if case == 'duplicate_email':
+        body['email'] = f'  {user.email.upper()}  '
+    else:
+        body['is_certified_judge'] = False
+        body['judge_category'] = 'first'
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json=body,
+    )
+
+    assert_business_error(response, error_code)
+
+
+@pytest.mark.asyncio
+async def test_create_user_when_password_file_write_fails(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ошибка файла после коммита не отменяет создание пользователя."""
+
+    def fail_write(*args: object, **kwargs: object) -> None:
+        raise OSError('Тестовая ошибка записи')
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        fail_write,
+    )
+
+    body = {
+        'email': 'new.user@example.com',
+        'surname': 'Иванова',
+        'name': 'Анна',
+    }
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json=body,
+    )
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    data = response.json()
+    assert data['code'] == ErrorCode.PASSWORD_FILE_WRITE_FAILED
+
+    async with test_session_factory() as session:
+        user = await session.scalar(
+            select(User).where(User.email == body['email'])
+        )
+
+    assert user is not None
+    assert str(user.id) in data['detail']
+    assert 'Пользователь создан' in data['detail']
+
+    retry = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json=body,
+    )
+    assert_business_error(retry, ErrorCode.EMAIL_ALREADY_EXISTS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('certified', 'category', 'expected_category'),
+    [
+        pytest.param(True, 'first', 'first', id='certified-with-category'),
+        pytest.param(False, '   ', None, id='empty-category'),
+    ],
+)
+async def test_create_user_accepts_judge_category(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    certified: bool,
+    category: str,
+    expected_category: str | None,
+) -> None:
+    """Допустимые сочетания сертификации и категории сохраняются."""
+
+    def skip_file_write(*args: object, **kwargs: object) -> None:
+        pass
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        skip_file_write,
+    )
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json={
+            'email': 'new.user@example.com',
+            'surname': 'Иванова',
+            'name': 'Анна',
+            'is_certified_judge': certified,
+            'judge_category': category,
+        },
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    data = response.json()
+    assert data['is_certified_judge'] is certified
+    assert data['judge_category'] == expected_category
+
+
+@pytest.mark.asyncio
+async def test_create_user_email_conflict_at_database(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Уникальный индекс защищает email, если проверка пропустила дубль."""
+
+    async def pretend_email_is_available(
+        session: AsyncSession,
+        email: str,
+    ) -> User | None:
+        return None
+
+    def unexpected_write(*args: object, **kwargs: object) -> None:
+        pytest.fail('Конфликт email дошёл до записи файла')
+
+    monkeypatch.setattr(
+        users_service,
+        'get_user_by_email',
+        pretend_email_is_available,
+    )
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        unexpected_write,
+    )
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json={
+            'email': user.email,
+            'surname': 'Иванова',
+            'name': 'Анна',
+        },
+    )
+
+    assert_business_error(response, ErrorCode.EMAIL_ALREADY_EXISTS)
+
+
+def test_create_user_openapi_responses() -> None:
+    """OpenAPI описывает успешный ответ и отказы создания пользователя."""
+    schema = app.openapi()
+    responses = schema['paths'][f'{API_PREFIX}/users']['post']['responses']
+
+    for status_code in ('201', '401', '403', '409', '422', '500'):
+        assert status_code in responses
+
+    description_422 = responses['422']['description']
+    assert 'HTTPValidationError' in description_422
+    assert 'JUDGE_CATEGORY_REQUIRES_CERTIFICATION' in description_422

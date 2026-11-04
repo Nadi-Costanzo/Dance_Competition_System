@@ -1,11 +1,23 @@
+import json
+import os
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import generate_temporary_password, hash_password
-from app.constants import FIRST_ADMIN_EMAIL
-from app.crud.user import add_first_admin, has_users
+from app.constants import FIRST_ADMIN_EMAIL, USERS_PASSWORD_FILE, UserRole
+from app.crud.user import (
+    add_first_admin,
+    add_user,
+    get_user_by_email,
+    has_users,
+)
+from app.error_codes import ErrorCode
+from app.exceptions import BusinessError
 from app.logging_config import get_logger
+from app.models.user import User
 
 logger = get_logger(__name__)
 
@@ -53,3 +65,89 @@ async def ensure_first_admin(
     await session.commit()
     _announce_first_admin(password, password_file)
     return password
+
+
+def _append_user_password(
+    user_id: uuid.UUID,
+    email: str,
+    role: UserRole,
+    password: str,
+    action: str,
+    password_file: Path,
+) -> None:
+    """Добавляет событие с паролем в файл."""
+    record = {
+        'timestamp': datetime.now(UTC).isoformat(timespec='milliseconds'),
+        'action': action,
+        'user_id': str(user_id),
+        'email': email,
+        'role': role.value,
+        'password': password,
+    }
+    file_descriptor = os.open(
+        password_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
+    )
+    with os.fdopen(file_descriptor, 'a', encoding='utf-8') as file:
+        file.write(json.dumps(record, ensure_ascii=False) + '\n')
+        file.flush()
+        os.fsync(file.fileno())
+
+
+async def create_user(
+    session: AsyncSession,
+    email: str,
+    surname: str,
+    name: str,
+    password_file: Path = USERS_PASSWORD_FILE,
+    patronymic: str | None = None,
+    role: UserRole = UserRole.USER,
+    is_certified_judge: bool = False,
+    judge_category: str | None = None,
+) -> User:
+    """Создаёт и возвращает пользователя, пароль записывает в файл."""
+    if await get_user_by_email(session, email) is not None:
+        raise BusinessError(ErrorCode.EMAIL_ALREADY_EXISTS)
+    if judge_category is not None and not is_certified_judge:
+        raise BusinessError(
+            ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
+        )
+    logger.info(
+        'Начало создания пользователя %s с ролью %s.', email, role.value
+    )
+    password = generate_temporary_password()
+    user = await add_user(
+        session=session,
+        email=email,
+        password_hash=await hash_password(password),
+        surname=surname,
+        name=name,
+        patronymic=patronymic,
+        role=role,
+        is_certified_judge=is_certified_judge,
+        judge_category=judge_category,
+    )
+    await session.commit()
+    logger.info('Пользователь %s создан в базе.', user.id)
+    try:
+        _append_user_password(
+            user_id=user.id,
+            email=email,
+            role=role,
+            password=password,
+            action='created',
+            password_file=password_file,
+        )
+    except OSError as error:
+        logger.error(
+            'Не удалось подтвердить запись пароля пользователя %s в файл.',
+            user.id,
+        )
+        raise BusinessError(
+            ErrorCode.PASSWORD_FILE_WRITE_FAILED,
+            detail=(
+                'Пользователь создан, но не удалось подтвердить запись пароля '
+                f'в файл. ID пользователя: {user.id}. Требуется сброс пароля.'
+            ),
+        ) from error
+    logger.info('Пароль пользователя %s записан в файл.', user.id)
+    return user

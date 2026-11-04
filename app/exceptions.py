@@ -10,6 +10,8 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.EMAIL_ALREADY_EXISTS: 409,
     ErrorCode.TOKEN_VERSION_EXPIRED: 401,
     ErrorCode.PASSWORD_POLICY_VIOLATION: 422,
+    ErrorCode.PASSWORD_FILE_WRITE_FAILED: 500,
+    ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: 422,
 }
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -27,6 +29,13 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.TOKEN_VERSION_EXPIRED: 'Сессия устарела, войдите заново.',
     ErrorCode.PASSWORD_POLICY_VIOLATION: (
         'Пароль не соответствует требованиям безопасности.'
+    ),
+    ErrorCode.PASSWORD_FILE_WRITE_FAILED: (
+        'Не удалось записать пароль в файл.'
+    ),
+    ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: (
+        'Категория судейства указывается только для сертифицированных судей. '
+        'Отметьте «Сертифицированный судья» или уберите категорию.'
     ),
 }
 
