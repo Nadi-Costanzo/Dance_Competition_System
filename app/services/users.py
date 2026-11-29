@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import generate_password, hash_password, verify_password
@@ -14,6 +15,7 @@ from app.crud.user import (
     get_user_by_email,
     get_user_by_id,
     has_users,
+    set_password_and_increment_version,
     update_user_fields,
 )
 from app.error_codes import ErrorCode
@@ -144,7 +146,11 @@ async def get_user_password(
             detail=f'Пользователь {user_id} не найден.',
         )
 
-    password = _find_latest_user_password(user_id, password_file)
+    password = await run_in_threadpool(
+        _find_latest_user_password,
+        user_id,
+        password_file,
+    )
     password_hash = user.password_hash
 
     if password is None or password_hash is None:
@@ -158,6 +164,64 @@ async def get_user_password(
         role=UserRole(user.role),
         password=password,
     )
+
+
+async def reset_user_password(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    password_file: Path = USERS_PASSWORD_FILE,
+) -> User:
+    """Сбрасывает пароль пользователя и отзывает старые токены."""
+    user = await get_user_by_id(session, user_id)
+    if user is None:
+        raise BusinessError(
+            ErrorCode.NOT_FOUND,
+            detail=f'Пользователь {user_id} не найден.',
+        )
+
+    password = generate_password()
+    password_hash = await hash_password(password)
+
+    new_version = await set_password_and_increment_version(
+        session,
+        user_id,
+        password_hash,
+    )
+    if new_version is None:
+        raise BusinessError(
+            ErrorCode.NOT_FOUND,
+            detail=f'Пользователь {user_id} не найден.',
+        )
+
+    await session.refresh(user)
+    await session.commit()
+
+    try:
+        await run_in_threadpool(
+            _append_user_password,
+            user_id=user.id,
+            email=user.email,
+            role=UserRole(user.role),
+            password=password,
+            action='reset',
+            password_file=password_file,
+        )
+    except OSError as error:
+        logger.error(
+            'Не удалось подтвердить запись пароля пользователя %s в файл.',
+            user.id,
+        )
+        raise BusinessError(
+            ErrorCode.PASSWORD_FILE_WRITE_FAILED,
+            detail=(
+                'Пароль пользователя изменён в базе, но не удалось '
+                f'подтвердить его запись в файл. ID пользователя: {user.id}. '
+                'Требуется повторный сброс пароля.'
+            ),
+        ) from error
+
+    logger.info('Пароль пользователя %s сброшен.', user.id)
+    return user
 
 
 async def create_user(
@@ -196,7 +260,8 @@ async def create_user(
     await session.commit()
     logger.info('Пользователь %s создан в базе.', user.id)
     try:
-        _append_user_password(
+        await run_in_threadpool(
+            _append_user_password,
             user_id=user.id,
             email=email,
             role=role,

@@ -8,6 +8,7 @@ from app.api.responses import (
     GET_USER_PASSWORD_RESPONSES,
     POST_USERS_RESPONSES,
     PROTECTED_RESPONSES,
+    RESET_USER_PASSWORD_RESPONSES,
     UPDATE_USERS_RESPONSES,
 )
 from app.auth.dependencies import AdminUser, CurrentUserDep, require_admin
@@ -25,6 +26,9 @@ from app.schemas.users import (
 from app.services.auth import force_logout
 from app.services.users import create_user as create_user_service
 from app.services.users import get_user_password as get_user_password_service
+from app.services.users import (
+    reset_user_password as reset_user_password_service,
+)
 from app.services.users import update_user as update_user_service
 
 router = APIRouter()
@@ -160,3 +164,24 @@ async def get_user_password(
         admin.id,
     )
     return result
+
+
+@router.post(
+    '/{user_id}/reset-password',
+    response_model=UserRead,
+    responses=RESET_USER_PASSWORD_RESPONSES,
+)
+async def reset_user_password(
+    user_id: uuid.UUID,
+    session: SessionDep,
+    admin: AdminUser,
+) -> User:
+    """Сбрасывает пароль пользователя по запросу администратора."""
+    user = await reset_user_password_service(session, user_id)
+
+    logger.info(
+        'Администратор %s сбросил пароль пользователя %s.',
+        admin.id,
+        user_id,
+    )
+    return user

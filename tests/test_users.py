@@ -3,6 +3,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import anyio
 import httpx
 import pytest
 from fastapi import status
@@ -47,6 +48,39 @@ def password_journal(
         find_in_test_journal,
     )
     return journal
+
+
+@pytest.fixture
+def writable_password_journal(
+    password_journal: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Подменяет путь записи журнала паролей на временный файл."""
+    original_append = users_service._append_user_password
+
+    def append_to_test_journal(
+        user_id: uuid.UUID,
+        email: str,
+        role: UserRole,
+        password: str,
+        action: str,
+        password_file: Path,
+    ) -> None:
+        original_append(
+            user_id=user_id,
+            email=email,
+            role=role,
+            password=password,
+            action=action,
+            password_file=password_journal,
+        )
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        append_to_test_journal,
+    )
+    return password_journal
 
 
 @pytest.mark.asyncio
@@ -1587,3 +1621,160 @@ async def test_get_user_password_after_profile_change(
     assert data['email'] == 'changed@example.com'
     assert data['role'] == 'admin'
     assert data['password'] == TEST_PASSWORD
+
+
+@pytest.mark.asyncio
+async def test_reset_user_password(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    writable_password_journal: Path,
+) -> None:
+    """Сброс записывает новый пароль и отзывает старый токен."""
+    response = await async_client.post(
+        f'{API_PREFIX}/users/{user.id}/reset-password',
+        headers=admin_header,
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert 'password' not in data
+    assert 'password_hash' not in data
+    assert 'token_version' not in data
+
+    journal_text = await anyio.Path(writable_password_journal).read_text(
+        encoding='utf-8',
+    )
+    lines = journal_text.splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record['user_id'] == str(user.id)
+    assert record['action'] == 'reset'
+    new_password = record['password']
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.token_version == user.token_version + 1
+
+    old_token_response = await async_client.get(
+        f'{API_PREFIX}/users/me',
+        headers=user_header,
+    )
+    assert_business_error(old_token_response, ErrorCode.TOKEN_VERSION_EXPIRED)
+
+    old_login = await async_client.post(
+        f'{API_PREFIX}/auth/login',
+        json=login_body(user.email, TEST_PASSWORD),
+    )
+    assert_business_error(old_login, ErrorCode.INVALID_CREDENTIALS)
+
+    new_login = await async_client.post(
+        f'{API_PREFIX}/auth/login',
+        json=login_body(user.email, new_password),
+    )
+    assert new_login.status_code == status.HTTP_200_OK
+
+    password_response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+    assert password_response.status_code == status.HTTP_200_OK
+    assert password_response.json()['password'] == new_password
+
+
+@pytest.mark.asyncio
+async def test_reset_user_password_when_file_write_fails(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ошибка файла не отменяет уже зафиксированный сброс."""
+
+    def fail_write(*args: object, **kwargs: object) -> None:
+        raise OSError('Тестовая ошибка записи')
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        fail_write,
+    )
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users/{user.id}/reset-password',
+        headers=admin_header,
+    )
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    data = response.json()
+    assert data['code'] == ErrorCode.PASSWORD_FILE_WRITE_FAILED
+    assert str(user.id) in data['detail']
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.password_hash != user.password_hash
+    assert saved.token_version == user.token_version + 1
+
+    old_token_response = await async_client.get(
+        f'{API_PREFIX}/users/me',
+        headers=user_header,
+    )
+    assert_business_error(old_token_response, ErrorCode.TOKEN_VERSION_EXPIRED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('case', 'error_code'),
+    [
+        pytest.param('no_token', ErrorCode.INVALID_TOKEN, id='no-token'),
+        pytest.param(
+            'regular_user', ErrorCode.ACCESS_DENIED, id='regular-user'
+        ),
+        pytest.param('unknown_user', ErrorCode.NOT_FOUND, id='unknown-user'),
+    ],
+)
+async def test_reset_user_password_access(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    writable_password_journal: Path,
+    case: str,
+    error_code: ErrorCode,
+) -> None:
+    """Сброс доступен только администратору для существующего пользователя."""
+    user_id = uuid.uuid4() if case == 'unknown_user' else user.id
+
+    if case == 'no_token':
+        headers: dict[str, str] = {}
+        detail = None
+    elif case == 'regular_user':
+        headers = user_header
+        detail = 'Требуются права администратора'
+    else:
+        headers = admin_header
+        detail = f'Пользователь {user_id} не найден.'
+
+    response = await async_client.post(
+        f'{API_PREFIX}/users/{user_id}/reset-password',
+        headers=headers,
+    )
+
+    assert_business_error(response, error_code, detail)
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.password_hash == user.password_hash
+    assert saved.token_version == user.token_version
+    assert not await anyio.Path(writable_password_journal).exists()

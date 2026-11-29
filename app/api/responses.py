@@ -142,3 +142,14 @@ GET_USER_PASSWORD_RESPONSES: ResponsesDict = {
         'description': 'Действующий пароль не найден в файле',
     },
 }
+RESET_USER_PASSWORD_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным id не найден',
+    },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': 'Ошибка записи пароля в файл после сброса',
+    },
+}
