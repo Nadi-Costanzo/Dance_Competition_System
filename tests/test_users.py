@@ -8,7 +8,9 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
 
+import app.crud.user as user_crud
 import app.services.users as users_service
 from app.constants import API_PREFIX, UserRole
 from app.error_codes import ErrorCode
@@ -981,3 +983,439 @@ def test_create_user_openapi_responses() -> None:
     description_422 = responses['422']['description']
     assert 'HTTPValidationError' in description_422
     assert 'JUDGE_CATEGORY_REQUIRES_CERTIFICATION' in description_422
+
+
+@pytest.mark.asyncio
+async def test_update_user_changes_only_submitted_fields(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """PATCH изменяет переданное поле и сохраняет остальные."""
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'name': '  Анна  '},
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    updated = UserRead.model_validate(data)
+
+    assert updated.id == user.id
+    assert updated.name == 'Анна'
+    assert updated.surname == user.surname
+    assert updated.email == user.email
+    assert 'password_hash' not in data
+    assert 'token_version' not in data
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.name == 'Анна'
+    assert saved.surname == user.surname
+    assert saved.email == user.email
+    assert saved.token_version == user.token_version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('clear_fields', 'expected_patronymic', 'expected_category'),
+    [
+        pytest.param(False, 'Ивановна', 'first', id='fields-omitted'),
+        pytest.param(True, None, None, id='fields-cleared'),
+    ],
+)
+async def test_update_user_omitted_and_null_fields(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    clear_fields: bool,
+    expected_patronymic: str | None,
+    expected_category: str | None,
+) -> None:
+    """Пропущенные поля сохраняются, явно переданный null очищает их."""
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+        assert saved is not None
+        saved.patronymic = 'Ивановна'
+        saved.is_certified_judge = True
+        saved.judge_category = 'first'
+        await session.commit()
+
+    body: dict[str, object] = {'name': 'Анна'}
+    if clear_fields:
+        body['patronymic'] = None
+        body['judge_category'] = None
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json=body,
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data['patronymic'] == expected_patronymic
+    assert data['judge_category'] == expected_category
+    assert data['is_certified_judge'] is True
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.patronymic == expected_patronymic
+    assert saved.judge_category == expected_category
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'clear_category',
+    [
+        pytest.param(False, id='category-remains'),
+        pytest.param(True, id='category-cleared'),
+    ],
+)
+async def test_update_user_removing_certification(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    clear_category: bool,
+) -> None:
+    """Сертификацию нельзя снять, пока остаётся категория."""
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+        assert saved is not None
+        saved.is_certified_judge = True
+        saved.judge_category = 'first'
+        await session.commit()
+
+    body: dict[str, object] = {
+        'is_certified_judge': False,
+        'name': 'Анна',
+    }
+    if clear_category:
+        body['judge_category'] = None
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json=body,
+    )
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    if clear_category:
+        assert response.status_code == status.HTTP_200_OK
+        assert saved.is_certified_judge is False
+        assert saved.judge_category is None
+        assert saved.name == 'Анна'
+    else:
+        assert_business_error(
+            response,
+            ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
+        )
+        assert saved.is_certified_judge is True
+        assert saved.judge_category == 'first'
+        assert saved.name == user.name
+
+
+@pytest.mark.asyncio
+async def test_update_user_deactivation_invalidates_old_token(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Деактивация отзывает старый токен даже после повторной активации."""
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'is_active': False},
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()['is_active'] is False
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.token_version == user.token_version + 1
+
+    old_token_response = await async_client.get(
+        f'{API_PREFIX}/users/me',
+        headers=user_header,
+    )
+    assert_business_error(old_token_response, ErrorCode.TOKEN_VERSION_EXPIRED)
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'is_active': True},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()['is_active'] is True
+
+    old_token_response = await async_client.get(
+        f'{API_PREFIX}/users/me',
+        headers=user_header,
+    )
+    assert_business_error(old_token_response, ErrorCode.TOKEN_VERSION_EXPIRED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        pytest.param('is_active', None, id='null-is-active'),
+        pytest.param('email', None, id='null-email'),
+        pytest.param('surname', None, id='null-surname'),
+        pytest.param('name', None, id='null-name'),
+        pytest.param('role', None, id='null-role'),
+        pytest.param('is_certified_judge', None, id='null-certification'),
+        pytest.param('password', 'secret', id='extra-password'),
+        pytest.param('reset_password', True, id='extra-reset-password'),
+    ],
+)
+async def test_update_user_rejects_invalid_fields(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    field: str,
+    value: object,
+) -> None:
+    """Недопустимый null и лишние поля отклоняются схемой."""
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={field: value},
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    errors = response.json()['detail']
+    assert isinstance(errors, list)
+    assert any(error['loc'][-1] == field for error in errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'case',
+    [
+        pytest.param('new', id='new-email'),
+        pytest.param('same', id='same-email'),
+        pytest.param('duplicate', id='another-users-email'),
+    ],
+)
+async def test_update_user_email(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    admin: User,
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    case: str,
+) -> None:
+    """Email нормализуется; адрес другого пользователя не принимается."""
+    if case == 'new':
+        submitted_email = '  NEW.USER@example.com  '
+        expected_email = 'new.user@example.com'
+    elif case == 'same':
+        submitted_email = f'  {user.email.upper()}  '
+        expected_email = user.email
+    else:
+        submitted_email = admin.email
+        expected_email = user.email
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'email': submitted_email},
+    )
+
+    if case == 'duplicate':
+        assert_business_error(response, ErrorCode.EMAIL_ALREADY_EXISTS)
+    else:
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()['email'] == expected_email
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.email == expected_email
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('case', 'error_code'),
+    [
+        pytest.param('no_token', ErrorCode.INVALID_TOKEN, id='no-token'),
+        pytest.param(
+            'regular_user', ErrorCode.ACCESS_DENIED, id='regular-user'
+        ),
+        pytest.param('unknown_user', ErrorCode.NOT_FOUND, id='unknown-user'),
+    ],
+)
+async def test_update_user_access_and_not_found(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user_header: dict[str, str],
+    user: User,
+    case: str,
+    error_code: ErrorCode,
+) -> None:
+    """PATCH доступен администратору и требует существующий ID."""
+    user_id = uuid.uuid4() if case == 'unknown_user' else user.id
+
+    if case == 'no_token':
+        headers: dict[str, str] = {}
+        detail = None
+    elif case == 'regular_user':
+        headers = user_header
+        detail = 'Требуются права администратора'
+    else:
+        headers = admin_header
+        detail = f'Пользователь {user_id} не найден.'
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user_id}',
+        headers=headers,
+        json={'name': 'Анна'},
+    )
+
+    assert_business_error(response, error_code, detail)
+
+
+@pytest.mark.asyncio
+async def test_update_user_email_conflict_at_database(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    admin: User,
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """База отклоняет занятый email, пропущенный проверкой сервиса."""
+
+    async def pretend_email_is_available(
+        session: AsyncSession,
+        email: str,
+    ) -> User | None:
+        return None
+
+    monkeypatch.setattr(
+        users_service,
+        'get_user_by_email',
+        pretend_email_is_available,
+    )
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'email': admin.email},
+    )
+
+    assert_business_error(response, ErrorCode.EMAIL_ALREADY_EXISTS)
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.email == user.email
+
+
+def test_update_user_openapi_responses() -> None:
+    """OpenAPI описывает успешный ответ и отказы изменения пользователя."""
+    schema = app.openapi()
+    path = f'{API_PREFIX}/users/{{user_id}}'
+    responses = schema['paths'][path]['patch']['responses']
+
+    for status_code in ('200', '401', '403', '404', '409', '422'):
+        assert status_code in responses
+
+    description_422 = responses['422']['description']
+    assert 'HTTPValidationError' in description_422
+    assert 'JUDGE_CATEGORY_REQUIRES_CERTIFICATION' in description_422
+
+
+def test_update_user_openapi_non_nullable_fields() -> None:
+    """Неочищаемые поля необязательны, но не допускают null."""
+    schema = app.openapi()
+    update_schema = schema['components']['schemas']['UserUpdate']
+    properties = update_schema['properties']
+
+    fields = (
+        'is_active',
+        'email',
+        'surname',
+        'name',
+        'role',
+        'is_certified_judge',
+    )
+
+    for field in fields:
+        field_schema = properties[field]
+
+        assert field not in update_schema.get('required', [])
+        assert field_schema.get('type') != 'null'
+        assert not any(
+            option.get('type') == 'null'
+            for option in field_schema.get('anyOf', [])
+        )
+        assert field_schema.get('default', 'not-set') is not None
+
+
+@pytest.mark.asyncio
+async def test_update_user_rechecks_category_in_database(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    test_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UPDATE не добавляет категорию без текущей сертификации в БД."""
+    original_get_user = user_crud.get_user_by_id
+
+    async def get_user_with_stale_certification(
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        refresh: bool = False,
+    ) -> User | None:
+        found = await original_get_user(session, user_id, refresh=refresh)
+        if found is not None and not refresh:
+            # Имитируем устаревшее состояние в памяти:
+            # в базе сертификация по-прежнему отсутствует.
+            set_committed_value(found, 'is_certified_judge', True)
+        return found
+
+    monkeypatch.setattr(
+        users_service,
+        'get_user_by_id',
+        get_user_with_stale_certification,
+    )
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'judge_category': 'first'},
+    )
+
+    assert_business_error(
+        response,
+        ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
+    )
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, user.id)
+
+    assert saved is not None
+    assert saved.is_certified_judge is False
+    assert saved.judge_category is None

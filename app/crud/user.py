@@ -1,17 +1,37 @@
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import FIRST_ADMIN_EMAIL, UserRole
+from app.logging_config import get_logger
 from app.models.user import User
 from app.utils.normalize import normalize_for_matching
+
+logger = get_logger(__name__)
 
 
 async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
     """Возвращает пользователя с указанным адресом или None."""
     result = await session.scalars(select(User).where(User.email == email))
     return result.first()
+
+
+async def get_user_by_id(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    refresh: bool = False,
+) -> User | None:
+    """Возвращает пользователя с указанным id или None.
+
+    При refresh=True повторно читает данные из базы.
+    """
+    return await session.get(
+        User,
+        user_id,
+        populate_existing=refresh,
+    )
 
 
 async def get_users(
@@ -138,3 +158,45 @@ async def add_user(
     session.add(user)
     await session.flush()
     return user
+
+
+async def update_user_fields(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    data: dict[str, object],
+) -> User | None:
+    """Обновляет поля, если итоговое сочетание категории допустимо.
+
+    При is_active=False атомарно увеличивает token_version.
+    Проверки и фиксацию транзакции выполняет вызывающий слой.
+    """
+    final_certification = (
+        literal(data['is_certified_judge'])
+        if 'is_certified_judge' in data
+        else User.is_certified_judge
+    )
+    final_category = (
+        literal(data['judge_category'])
+        if 'judge_category' in data
+        else User.judge_category
+    )
+
+    values = dict(data)
+    if data.get('is_active') is False:
+        values['token_version'] = User.token_version + 1
+
+    stmt = (
+        update(User)
+        .where(
+            User.id == user_id,
+            or_(
+                final_category.is_(None),
+                final_certification.is_(True),
+            ),
+        )
+        .values(**values)
+        .returning(User)
+    ).execution_options(populate_existing=True)
+
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()

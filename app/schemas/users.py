@@ -9,6 +9,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from app.constants import (
     FIO_MAX_LENGTH,
@@ -129,4 +130,101 @@ class UserCreate(BaseModel):
         """Преобразует пустую категорию в None до Pydantic проверки."""
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+
+class UserUpdate(BaseModel):
+    """Схема данных для редактирования пользователя."""
+
+    model_config = ConfigDict(extra='forbid')
+    is_active: bool | SkipJsonSchema[None] = Field(
+        default=None,
+        description='Флаг активности.',
+    )
+    email: EmailStr | SkipJsonSchema[None] = Field(
+        default=None,
+        description='Email, является логином в системе.',
+    )
+    surname: str | SkipJsonSchema[None] = Field(
+        min_length=STRING_MIN_LENGTH,
+        max_length=FIO_MAX_LENGTH,
+        pattern=USER_FIO_PATTERN,
+        default=None,
+        description='Фамилия.',
+    )
+    name: str | SkipJsonSchema[None] = Field(
+        min_length=STRING_MIN_LENGTH,
+        max_length=FIO_MAX_LENGTH,
+        pattern=USER_FIO_PATTERN,
+        default=None,
+        description='Имя.',
+    )
+    patronymic: str | None = Field(
+        default=None,
+        min_length=STRING_MIN_LENGTH,
+        max_length=FIO_MAX_LENGTH,
+        pattern=USER_FIO_PATTERN,
+        description='Отчество, при наличии.',
+    )
+    role: UserRole | SkipJsonSchema[None] = Field(
+        default=None,
+        description='Роль пользователя.',
+    )
+
+    is_certified_judge: bool | SkipJsonSchema[None] = Field(
+        default=None,
+        description='Наличие судейской категории.',
+    )
+    judge_category: JudgeCategory | None = Field(
+        default=None,
+        description='Квалификация судьи',
+    )
+
+    @field_validator('email', mode='after')
+    @classmethod
+    def normalize_email(cls, email: str) -> str:
+        """Приводит проверенный email к нижнему регистру."""
+        return email.lower()
+
+    @field_validator('surname', 'name', 'patronymic', mode='before')
+    @classmethod
+    def normalize_fio_fields(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        """Нормализует поля ФИО; пустое отчество заменяет на None."""
+        if not isinstance(value, str):
+            return value
+        normalized = normalize_for_display(value)
+        if info.field_name == 'patronymic' and not normalized:
+            return None
+        return normalized
+
+    @field_validator('judge_category', mode='before')
+    @classmethod
+    def normalize_empty_judge_category(cls, value: object) -> object:
+        """Преобразует пустую категорию в None до Pydantic проверки."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator(
+        'is_active',
+        'email',
+        'surname',
+        'name',
+        'role',
+        'is_certified_judge',
+        mode='before',
+    )
+    @classmethod
+    def reject_null(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        """Не пропускает поля, которые нельзя очистить через null."""
+        if value is None:
+            raise ValueError(f'Поле {info.field_name} не может быть None')
         return value

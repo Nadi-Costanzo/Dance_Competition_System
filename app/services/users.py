@@ -12,12 +12,15 @@ from app.crud.user import (
     add_first_admin,
     add_user,
     get_user_by_email,
+    get_user_by_id,
     has_users,
+    update_user_fields,
 )
 from app.error_codes import ErrorCode
 from app.exceptions import BusinessError
 from app.logging_config import get_logger
 from app.models.user import User
+from app.schemas.users import UserUpdate
 
 logger = get_logger(__name__)
 
@@ -150,4 +153,52 @@ async def create_user(
             ),
         ) from error
     logger.info('Пароль пользователя %s записан в файл.', user.id)
+    return user
+
+
+async def update_user(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    updated_data: UserUpdate,
+) -> User:
+    """Обновляет данные пользователя в базе."""
+    user = await get_user_by_id(session, user_id)
+    if user is None:
+        logger.info('Не удалось найти пользователя с id %s.', user_id)
+        raise BusinessError(
+            ErrorCode.NOT_FOUND, detail=f'Пользователь {user_id} не найден.'
+        )
+    changes = updated_data.model_dump(exclude_unset=True)
+    if not changes:
+        logger.info('Нет данных для обновления пользователя %s.', user_id)
+        return user
+    new_email = changes.get('email')
+    if new_email is not None and new_email != user.email:
+        if await get_user_by_email(session, new_email) is not None:
+            raise BusinessError(ErrorCode.EMAIL_ALREADY_EXISTS)
+    is_certified_judge = changes.get(
+        'is_certified_judge', user.is_certified_judge
+    )
+    judge_category = changes.get('judge_category', user.judge_category)
+
+    if judge_category is not None and not is_certified_judge:
+        raise BusinessError(ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION)
+    updated_user = await update_user_fields(session, user_id, changes)
+
+    if updated_user is None:
+        current_user = await get_user_by_id(session, user_id, refresh=True)
+        if current_user is None:
+            raise BusinessError(
+                ErrorCode.NOT_FOUND,
+                detail=f'Пользователь {user_id} не найден.',
+            )
+        raise BusinessError(
+            ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
+        )
+
+    await session.commit()
+    user = updated_user
+    if changes.get('is_active') is False:
+        logger.info('Деактивация пользователя %s.', user.id)
+    logger.info('Успешно обновлены данные пользователя %s.', user.id)
     return user

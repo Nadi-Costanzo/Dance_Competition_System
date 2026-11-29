@@ -7,6 +7,7 @@ from app.api.responses import (
     FORCE_LOGOUT_RESPONSES,
     POST_USERS_RESPONSES,
     PROTECTED_RESPONSES,
+    UPDATE_USERS_RESPONSES,
 )
 from app.auth.dependencies import AdminUser, CurrentUserDep, require_admin
 from app.constants import UserRole
@@ -14,9 +15,10 @@ from app.crud.user import get_users
 from app.database import SessionDep
 from app.logging_config import get_logger
 from app.models.user import User
-from app.schemas.users import UserCreate, UserRead
+from app.schemas.users import UserCreate, UserRead, UserUpdate
 from app.services.auth import force_logout
 from app.services.users import create_user as create_user_service
+from app.services.users import update_user as update_user_service
 
 router = APIRouter()
 
@@ -107,4 +109,24 @@ async def create_user(
         role=user_data.role,
         is_certified_judge=user_data.is_certified_judge,
         judge_category=user_data.judge_category,
+    )
+
+
+@router.patch(
+    '/{user_id}',
+    status_code=status.HTTP_200_OK,
+    response_model=UserRead,
+    responses=UPDATE_USERS_RESPONSES,
+    dependencies=[Depends(require_admin)],
+)
+async def update_user(
+    session: SessionDep,
+    user_id: uuid.UUID,
+    updated_data: UserUpdate,
+) -> User:
+    """Обновляет данные пользователя."""
+    return await update_user_service(
+        session=session,
+        user_id=user_id,
+        updated_data=updated_data,
     )
