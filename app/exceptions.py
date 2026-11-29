@@ -12,6 +12,7 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.PASSWORD_POLICY_VIOLATION: 422,
     ErrorCode.PASSWORD_FILE_WRITE_FAILED: 500,
     ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: 422,
+    ErrorCode.PASSWORD_RECORD_STALE: 409,
 }
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -36,6 +37,9 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: (
         'Категория судейства указывается только для сертифицированных судей. '
         'Отметьте «Сертифицированный судья» или уберите категорию.'
+    ),
+    ErrorCode.PASSWORD_RECORD_STALE: (
+        'Действующий пароль не найден в файле. Требуется сброс пароля.'
     ),
 }
 

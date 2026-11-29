@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.password import generate_password, hash_password
+from app.auth.password import generate_password, hash_password, verify_password
 from app.constants import FIRST_ADMIN_EMAIL, USERS_PASSWORD_FILE, UserRole
 from app.crud.user import (
     add_first_admin,
@@ -20,7 +20,7 @@ from app.error_codes import ErrorCode
 from app.exceptions import BusinessError
 from app.logging_config import get_logger
 from app.models.user import User
-from app.schemas.users import UserUpdate
+from app.schemas.users import UserPasswordRead, UserUpdate
 
 logger = get_logger(__name__)
 
@@ -94,6 +94,70 @@ def _append_user_password(
         file.write(json.dumps(record, ensure_ascii=False) + '\n')
         file.flush()
         os.fsync(file.fileno())
+
+
+def _find_latest_user_password(
+    user_id: uuid.UUID,
+    password_file: Path,
+) -> str | None:
+    """Возвращает последний записанный пароль пользователя или None."""
+    latest_password: str | None = None
+
+    try:
+        with password_file.open('r', encoding='utf-8') as file:
+            for line in file:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    return None
+
+                if not isinstance(record, dict):
+                    return None
+
+                record_user_id = record.get('user_id')
+                password = record.get('password')
+
+                if not isinstance(record_user_id, str):
+                    return None
+                if not isinstance(password, str):
+                    return None
+
+                if record_user_id == str(user_id):
+                    latest_password = password
+
+    except FileNotFoundError:
+        return None
+
+    return latest_password
+
+
+async def get_user_password(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    password_file: Path = USERS_PASSWORD_FILE,
+) -> UserPasswordRead:
+    """Возвращает пароль, если он соответствует хешу пользователя."""
+    user = await get_user_by_id(session, user_id)
+    if user is None:
+        raise BusinessError(
+            ErrorCode.NOT_FOUND,
+            detail=f'Пользователь {user_id} не найден.',
+        )
+
+    password = _find_latest_user_password(user_id, password_file)
+    password_hash = user.password_hash
+
+    if password is None or password_hash is None:
+        raise BusinessError(ErrorCode.PASSWORD_RECORD_STALE)
+
+    if not await verify_password(password, password_hash):
+        raise BusinessError(ErrorCode.PASSWORD_RECORD_STALE)
+
+    return UserPasswordRead(
+        email=user.email,
+        role=UserRole(user.role),
+        password=password,
+    )
 
 
 async def create_user(

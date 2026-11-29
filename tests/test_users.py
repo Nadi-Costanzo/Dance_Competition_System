@@ -26,6 +26,29 @@ from tests.helpers import assert_business_error, login_body
 OTHER_PASSWORD = 'футбол1234'
 
 
+@pytest.fixture
+def password_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Подменяет путь чтения журнала паролей на временный файл."""
+    journal = tmp_path / 'users_password.txt'
+    original_find = users_service._find_latest_user_password
+
+    def find_in_test_journal(
+        user_id: uuid.UUID,
+        password_file: Path,
+    ) -> str | None:
+        return original_find(user_id, journal)
+
+    monkeypatch.setattr(
+        users_service,
+        '_find_latest_user_password',
+        find_in_test_journal,
+    )
+    return journal
+
+
 @pytest.mark.asyncio
 async def test_force_logout_returns_204_and_invalidates_token(
     async_client: httpx.AsyncClient,
@@ -1419,3 +1442,148 @@ async def test_update_user_rechecks_category_in_database(
     assert saved is not None
     assert saved.is_certified_judge is False
     assert saved.judge_category is None
+
+
+@pytest.mark.asyncio
+async def test_get_user_password(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    password_journal: Path,
+) -> None:
+    """Администратор получает последнюю действующую запись."""
+    for password in ('old-password', TEST_PASSWORD):
+        _append_user_password(
+            user_id=user.id,
+            email=user.email,
+            role=UserRole(user.role),
+            password=password,
+            action='created',
+            password_file=password_journal,
+        )
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.headers['cache-control'] == 'no-store'
+    data = response.json()
+    assert data['email'] == user.email
+    assert data['role'] == user.role
+    assert data['password'] == TEST_PASSWORD
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'write_stale_record',
+    [
+        pytest.param(False, id='no-record'),
+        pytest.param(True, id='password-does-not-match-hash'),
+    ],
+)
+async def test_get_user_password_rejects_stale_record(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    password_journal: Path,
+    write_stale_record: bool,
+) -> None:
+    """Отсутствующий или недействующий пароль не выдаётся."""
+    if write_stale_record:
+        _append_user_password(
+            user_id=user.id,
+            email=user.email,
+            role=UserRole(user.role),
+            password='wrong-password',
+            action='created',
+            password_file=password_journal,
+        )
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+
+    assert_business_error(response, ErrorCode.PASSWORD_RECORD_STALE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('case', 'error_code'),
+    [
+        pytest.param('no_token', ErrorCode.INVALID_TOKEN, id='no-token'),
+        pytest.param(
+            'regular_user', ErrorCode.ACCESS_DENIED, id='regular-user'
+        ),
+        pytest.param('unknown_user', ErrorCode.NOT_FOUND, id='unknown-user'),
+    ],
+)
+async def test_get_user_password_access(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user_header: dict[str, str],
+    user: User,
+    password_journal: Path,
+    case: str,
+    error_code: ErrorCode,
+) -> None:
+    """Пароль доступен только администратору для существующего пользователя."""
+    user_id = uuid.uuid4() if case == 'unknown_user' else user.id
+
+    if case == 'no_token':
+        headers: dict[str, str] = {}
+        detail = None
+    elif case == 'regular_user':
+        headers = user_header
+        detail = 'Требуются права администратора'
+    else:
+        headers = admin_header
+        detail = f'Пользователь {user_id} не найден.'
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user_id}/password',
+        headers=headers,
+    )
+
+    assert_business_error(response, error_code, detail)
+
+
+@pytest.mark.asyncio
+async def test_get_user_password_after_profile_change(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    password_journal: Path,
+) -> None:
+    """Смена email и роли не теряет связь с записью пароля."""
+    _append_user_password(
+        user_id=user.id,
+        email=user.email,
+        role=UserRole(user.role),
+        password=TEST_PASSWORD,
+        action='created',
+        password_file=password_journal,
+    )
+
+    update_response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={
+            'email': 'changed@example.com',
+            'role': 'admin',
+        },
+    )
+    assert update_response.status_code == status.HTTP_200_OK
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data['email'] == 'changed@example.com'
+    assert data['role'] == 'admin'
+    assert data['password'] == TEST_PASSWORD

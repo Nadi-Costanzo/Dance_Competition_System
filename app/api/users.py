@@ -1,10 +1,11 @@
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 
 from app.api.responses import (
     ADMIN_ONLY_RESPONSES,
     FORCE_LOGOUT_RESPONSES,
+    GET_USER_PASSWORD_RESPONSES,
     POST_USERS_RESPONSES,
     PROTECTED_RESPONSES,
     UPDATE_USERS_RESPONSES,
@@ -15,9 +16,15 @@ from app.crud.user import get_users
 from app.database import SessionDep
 from app.logging_config import get_logger
 from app.models.user import User
-from app.schemas.users import UserCreate, UserRead, UserUpdate
+from app.schemas.users import (
+    UserCreate,
+    UserPasswordRead,
+    UserRead,
+    UserUpdate,
+)
 from app.services.auth import force_logout
 from app.services.users import create_user as create_user_service
+from app.services.users import get_user_password as get_user_password_service
 from app.services.users import update_user as update_user_service
 
 router = APIRouter()
@@ -130,3 +137,26 @@ async def update_user(
         user_id=user_id,
         updated_data=updated_data,
     )
+
+
+@router.get(
+    '/{user_id}/password',
+    response_model=UserPasswordRead,
+    responses=GET_USER_PASSWORD_RESPONSES,
+)
+async def get_user_password(
+    user_id: uuid.UUID,
+    session: SessionDep,
+    response: Response,
+    admin: AdminUser,
+) -> UserPasswordRead:
+    """Возвращает администратору действующий пароль пользователя."""
+    result = await get_user_password_service(session, user_id)
+    response.headers['Cache-Control'] = 'no-store'
+
+    logger.info(
+        'Подготовлена выдача пароля пользователя %s администратору %s.',
+        user_id,
+        admin.id,
+    )
+    return result

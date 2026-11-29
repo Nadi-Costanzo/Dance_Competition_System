@@ -131,3 +131,14 @@ UPDATE_USERS_RESPONSES: ResponsesDict = {
         ),
     },
 }
+GET_USER_PASSWORD_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным id не найден',
+    },
+    status.HTTP_409_CONFLICT: {
+        'model': ErrorResponse,
+        'description': 'Действующий пароль не найден в файле',
+    },
+}

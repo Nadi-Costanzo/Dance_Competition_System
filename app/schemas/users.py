@@ -228,3 +228,11 @@ class UserUpdate(BaseModel):
         if value is None:
             raise ValueError(f'Поле {info.field_name} не может быть None')
         return value
+
+
+class UserPasswordRead(BaseModel):
+    """Данные пользователя и его действующий пароль."""
+
+    email: str = Field(description='Текущий email пользователя.')
+    role: UserRole = Field(description='Текущая роль пользователя.')
+    password: str = Field(description='Пароль пользователя.')
