@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.password import generate_temporary_password, hash_password
+from app.auth.password import generate_password, hash_password
 from app.constants import FIRST_ADMIN_EMAIL, USERS_PASSWORD_FILE, UserRole
 from app.crud.user import (
     add_first_admin,
@@ -61,7 +61,7 @@ async def ensure_first_admin(
     """
     if await has_users(session):
         return None
-    password = generate_temporary_password()
+    password = generate_password()
     await add_first_admin(session, await hash_password(password))
 
     _save_temporary_password(password, password_file)
@@ -117,7 +117,7 @@ async def create_user(
     logger.info(
         'Начало создания пользователя %s с ролью %s.', email, role.value
     )
-    password = generate_temporary_password()
+    password = generate_password()
     user = await add_user(
         session=session,
         email=email,
