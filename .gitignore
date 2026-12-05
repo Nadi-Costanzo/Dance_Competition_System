@@ -10,6 +10,7 @@ __pycache__/
 .env.*
 !.env.example
 admin_password.txt
+users_password.txt
 cert.pem
 key.pem
 

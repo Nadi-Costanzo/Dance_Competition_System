@@ -6,7 +6,7 @@ import pytest
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.auth.password import generate_temporary_password
+from app.auth.password import generate_password
 from app.constants import API_PREFIX, FIRST_ADMIN_EMAIL, UserRole
 from app.crud.user import get_user_by_email
 from app.models.user import User
@@ -78,8 +78,8 @@ async def test_first_admin_can_log_in_with_generated_password(
 
 def test_temporary_password_is_long_and_random() -> None:
     """Временный пароль: 16 символов, два вызова дают разные значения."""
-    first = generate_temporary_password()
-    second = generate_temporary_password()
+    first = generate_password()
+    second = generate_password()
 
     assert len(first) == TEMPORARY_PASSWORD_LENGTH
     assert first != second

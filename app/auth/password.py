@@ -3,7 +3,7 @@ import secrets
 from fastapi.concurrency import run_in_threadpool
 from pwdlib import PasswordHash
 
-from app.constants import TEMPORARY_PASSWORD_BYTES
+from app.constants import PASSWORD_TOKEN_BYTES
 
 _hasher = PasswordHash.recommended()
 
@@ -22,6 +22,6 @@ async def verify_password(password: str, password_hash: str) -> bool:
     )
 
 
-def generate_temporary_password() -> str:
+def generate_password() -> str:
     """Возвращает временный пароль: 16 hex-символов, 64 бита энтропии."""
-    return secrets.token_hex(TEMPORARY_PASSWORD_BYTES)
+    return secrets.token_hex(PASSWORD_TOKEN_BYTES)

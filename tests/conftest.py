@@ -28,6 +28,19 @@ from tests.constants import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_auth_password_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Направляет журнал самостоятельной смены во временный файл теста."""
+    import app.services.auth as auth_service
+
+    journal = tmp_path / 'auth_passwords.jsonl'
+    monkeypatch.setattr(auth_service, 'USERS_PASSWORD_FILE', journal)
+    return journal
+
+
 @pytest.fixture
 def client() -> TestClient:
     """Тестовый HTTP-клиент."""
@@ -128,6 +141,9 @@ async def create_user(
     - `password`=None создаёт запись без хеша (ACCOUNT_NOT_ACTIVATED)
     - `is_active`=False — отключённую (ACCOUNT_DISABLED).
     - `role`=UserRole.ADMIN — админ.
+    - `is_certified_judge`=True — есть квалификация судьи.
+    - `surname` - фамилия.
+    - `patronymic` - Отчество.
     """
 
     async def _create_user(
@@ -135,6 +151,9 @@ async def create_user(
         password: str | None = TEST_PASSWORD,
         is_active: bool = True,
         role: UserRole = UserRole.USER,
+        is_certified_judge: bool = False,
+        surname: str = 'Тестовый',
+        patronymic: str | None = 'Иванович',
     ) -> User:
         """Создаёт пользователя в тестовой базе.
 
@@ -143,6 +162,9 @@ async def create_user(
             password: открытый пароль; None — запись без хеша.
             role: роль пользователя.
             is_active: False — отключённая запись.
+            is_certified_judge: False — без квалификации судьи.
+            surname: - фамилия.
+            patronymic: - Отчество.
         """
         password_hash = (
             None if password is None else await hash_password(password)
@@ -151,9 +173,11 @@ async def create_user(
             email=email,
             password_hash=password_hash,
             name='Пользователь',
-            surname='Тестовый',
+            surname=surname,
+            patronymic=patronymic,
             role=role,
             is_active=is_active,
+            is_certified_judge=is_certified_judge,
         )
 
         async with test_session_factory() as session:

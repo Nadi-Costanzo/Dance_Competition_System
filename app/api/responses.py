@@ -71,6 +71,12 @@ CHANGE_PASSWORD_RESPONSES: ResponsesDict = {
             ' валидацию схемы, даёт HTTPValidationError'
         ),
     },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': (
+            'Пароль изменён в БД, но запись в файл не подтверждена'
+        ),
+    },
 }
 
 ADMIN_ONLY_RESPONSES: ResponsesDict = {
@@ -92,5 +98,68 @@ FORCE_LOGOUT_RESPONSES: ResponsesDict = {
     status.HTTP_404_NOT_FOUND: {
         'model': ErrorResponse,
         'description': 'Пользователь с указанным id не найден',
+    },
+}
+
+POST_USERS_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_409_CONFLICT: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным email уже существует',
+    },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': 'Ошибка записи пароля в файл',
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        'description': (
+            'Запрос, не прошедший валидацию схемы, даёт HTTPValidationError;'
+            ' JUDGE_CATEGORY_REQUIRES_CERTIFICATION — категория судейства '
+            'указывается только для сертифицированных судей'
+        ),
+    },
+}
+UPDATE_USERS_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным id не найден',
+    },
+    status.HTTP_409_CONFLICT: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным email уже существует',
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        'description': (
+            'Запрос, не прошедший валидацию схемы, даёт HTTPValidationError;'
+            ' JUDGE_CATEGORY_REQUIRES_CERTIFICATION — категория судейства '
+            'указывается только для сертифицированных судей'
+        ),
+    },
+}
+GET_USER_PASSWORD_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным id не найден',
+    },
+    status.HTTP_409_CONFLICT: {
+        'model': ErrorResponse,
+        'description': 'Действующий пароль не найден в файле',
+    },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': 'Не удалось прочитать файл паролей',
+    },
+}
+RESET_USER_PASSWORD_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        'model': ErrorResponse,
+        'description': 'Пользователь с указанным id не найден',
+    },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': 'Ошибка записи пароля в файл после сброса',
     },
 }
