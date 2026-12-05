@@ -1778,3 +1778,24 @@ async def test_reset_user_password_access(
     assert saved.password_hash == user.password_hash
     assert saved.token_version == user.token_version
     assert not await anyio.Path(writable_password_journal).exists()
+
+
+@pytest.mark.asyncio
+async def test_get_user_password_with_corrupted_journal(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    password_journal: Path,
+) -> None:
+    """Повреждённая строка журнала не приводит к выдаче пароля."""
+    await anyio.Path(password_journal).write_text(
+        '{"user_id": "incomplete',
+        encoding='utf-8',
+    )
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+
+    assert_business_error(response, ErrorCode.PASSWORD_RECORD_STALE)
