@@ -1843,3 +1843,19 @@ async def test_get_user_password_with_invalid_encoding(
     )
 
     assert_business_error(response, ErrorCode.PASSWORD_FILE_READ_FAILED)
+
+
+def test_password_routes_openapi_responses() -> None:
+    """OpenAPI описывает ответы выдачи и сброса пароля."""
+    paths = app.openapi()['paths']
+    password_path = f'{API_PREFIX}/users/{{user_id}}/password'
+    reset_path = f'{API_PREFIX}/users/{{user_id}}/reset-password'
+
+    password_responses = paths[password_path]['get']['responses']
+    reset_responses = paths[reset_path]['post']['responses']
+
+    for status_code in ('200', '401', '403', '404', '409', '500'):
+        assert status_code in password_responses
+
+    for status_code in ('200', '401', '403', '404', '500'):
+        assert status_code in reset_responses

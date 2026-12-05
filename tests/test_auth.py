@@ -11,6 +11,7 @@ from fastapi import status
 from app.auth.jwt import decode_token
 from app.constants import API_PREFIX, TOKEN_TYPE
 from app.error_codes import ErrorCode
+from app.main import app
 from app.models.user import User
 from tests.constants import TEST_PASSWORD, USER_EMAIL
 from tests.helpers import assert_business_error, login_body
@@ -370,3 +371,12 @@ async def test_changed_password_is_available_to_admin(
     assert response.status_code == status.HTTP_200_OK
     assert response.headers['cache-control'] == 'no-store'
     assert response.json()['password'] == new_password
+
+
+def test_change_password_openapi_documents_file_error() -> None:
+    """OpenAPI описывает ошибку файла при смене пароля."""
+    responses = app.openapi()['paths'][f'{API_PREFIX}/auth/change-password'][
+        'post'
+    ]['responses']
+
+    assert '500' in responses
