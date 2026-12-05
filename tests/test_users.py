@@ -1799,3 +1799,47 @@ async def test_get_user_password_with_corrupted_journal(
     )
 
     assert_business_error(response, ErrorCode.PASSWORD_RECORD_STALE)
+
+
+@pytest.mark.asyncio
+async def test_get_user_password_when_file_cannot_be_read(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ошибка доступа к файлу возвращает отдельную ошибку сервера."""
+
+    def fail_read(*args: object, **kwargs: object) -> None:
+        raise PermissionError('Тестовая ошибка доступа')
+
+    monkeypatch.setattr(
+        users_service,
+        '_find_latest_user_password',
+        fail_read,
+    )
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+
+    assert_business_error(response, ErrorCode.PASSWORD_FILE_READ_FAILED)
+
+
+@pytest.mark.asyncio
+async def test_get_user_password_with_invalid_encoding(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    password_journal: Path,
+) -> None:
+    """Файл не в UTF-8 возвращает ошибку чтения."""
+    await anyio.Path(password_journal).write_bytes(b'\xff')
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+
+    assert_business_error(response, ErrorCode.PASSWORD_FILE_READ_FAILED)

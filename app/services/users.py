@@ -146,11 +146,18 @@ async def get_user_password(
             detail=f'Пользователь {user_id} не найден.',
         )
 
-    password = await run_in_threadpool(
-        _find_latest_user_password,
-        user_id,
-        password_file,
-    )
+    try:
+        password = await run_in_threadpool(
+            _find_latest_user_password,
+            user_id,
+            password_file,
+        )
+    except (OSError, UnicodeDecodeError) as error:
+        logger.error(
+            'Не удалось прочитать файл паролей для пользователя %s.',
+            user_id,
+        )
+        raise BusinessError(ErrorCode.PASSWORD_FILE_READ_FAILED) from error
     password_hash = user.password_hash
 
     if password is None or password_hash is None:

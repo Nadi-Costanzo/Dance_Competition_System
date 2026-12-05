@@ -147,6 +147,10 @@ GET_USER_PASSWORD_RESPONSES: ResponsesDict = {
         'model': ErrorResponse,
         'description': 'Действующий пароль не найден в файле',
     },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': 'Не удалось прочитать файл паролей',
+    },
 }
 RESET_USER_PASSWORD_RESPONSES: ResponsesDict = {
     **ADMIN_ONLY_RESPONSES,

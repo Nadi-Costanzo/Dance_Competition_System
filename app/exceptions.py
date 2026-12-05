@@ -13,6 +13,7 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.PASSWORD_FILE_WRITE_FAILED: 500,
     ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: 422,
     ErrorCode.PASSWORD_RECORD_STALE: 409,
+    ErrorCode.PASSWORD_FILE_READ_FAILED: 500,
 }
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -40,6 +41,10 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     ),
     ErrorCode.PASSWORD_RECORD_STALE: (
         'Действующий пароль не найден в файле. Требуется сброс пароля.'
+    ),
+    ErrorCode.PASSWORD_FILE_READ_FAILED: (
+        'Не удалось прочитать файл паролей. '
+        'Обратитесь к администратору системы.'
     ),
 }
 
