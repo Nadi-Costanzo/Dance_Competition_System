@@ -71,6 +71,12 @@ CHANGE_PASSWORD_RESPONSES: ResponsesDict = {
             ' валидацию схемы, даёт HTTPValidationError'
         ),
     },
+    status.HTTP_500_INTERNAL_SERVER_ERROR: {
+        'model': ErrorResponse,
+        'description': (
+            'Пароль изменён в БД, но запись в файл не подтверждена'
+        ),
+    },
 }
 
 ADMIN_ONLY_RESPONSES: ResponsesDict = {

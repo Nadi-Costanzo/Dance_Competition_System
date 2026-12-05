@@ -1,12 +1,15 @@
 import uuid
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import hash_password, verify_password
 from app.constants import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
+    USERS_PASSWORD_FILE,
     WEAK_PASSWORDS,
+    UserRole,
 )
 from app.crud.user import (
     get_user_by_email,
@@ -15,7 +18,11 @@ from app.crud.user import (
 )
 from app.error_codes import ErrorCode
 from app.exceptions import BusinessError
+from app.logging_config import get_logger
 from app.models.user import User
+from app.services import users as users_service
+
+logger = get_logger(__name__)
 
 
 def _is_monotonic_sequence(password: str) -> bool:
@@ -106,12 +113,16 @@ async def change_password(
     """Меняет пароль пользователя и возвращает новое значение `token_version`.
 
     Все выпущенные ранее токены становятся недействительными.
+    Пробует записать измененный пароль в файл.
 
     Отказ:
         - `INVALID_CREDENTIALS` — текущий пароль не совпадает;
         - `ACCOUNT_NOT_ACTIVATED` — пароль не задан;
         - `PASSWORD_POLICY_VIOLATION` — новый пароль не прошёл политику;
         - `INVALID_TOKEN` — пользователь не найден при обновлении.
+        - `PASSWORD_FILE_WRITE_FAILED`  пароль изменён в БД, но запись
+          в файл не подтверждена; новый токен не выдан.
+
     """
     await _require_valid_password(current_password, user.password_hash)
     validate_password_policy(new_password, user, current_password)
@@ -122,6 +133,29 @@ async def change_password(
     if new_token_version is None:
         raise BusinessError(ErrorCode.INVALID_TOKEN)
     await session.commit()
+    try:
+        await run_in_threadpool(
+            users_service._append_user_password,
+            user_id=user.id,
+            email=user.email,
+            role=UserRole(user.role),
+            password=new_password,
+            action='changed',
+            password_file=USERS_PASSWORD_FILE,
+        )
+    except OSError as error:
+        logger.error(
+            'Не удалось подтвердить запись пароля пользователя %s в файл.',
+            user.id,
+        )
+        raise BusinessError(
+            ErrorCode.PASSWORD_FILE_WRITE_FAILED,
+            detail=(
+                'Пароль пользователя изменён в базе, но не удалось '
+                f'подтвердить его запись в файл. ID пользователя: {user.id}. '
+                'Требуется повторный сброс пароля администратором.'
+            ),
+        ) from error
     return new_token_version
 
 

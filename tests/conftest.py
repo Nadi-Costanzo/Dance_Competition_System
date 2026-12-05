@@ -28,6 +28,19 @@ from tests.constants import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_auth_password_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Направляет журнал самостоятельной смены во временный файл теста."""
+    import app.services.auth as auth_service
+
+    journal = tmp_path / 'auth_passwords.jsonl'
+    monkeypatch.setattr(auth_service, 'USERS_PASSWORD_FILE', journal)
+    return journal
+
+
 @pytest.fixture
 def client() -> TestClient:
     """Тестовый HTTP-клиент."""

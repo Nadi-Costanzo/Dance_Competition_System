@@ -1,5 +1,9 @@
+import json
+import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
+import anyio
 import httpx
 import pytest
 from fastapi import status
@@ -151,6 +155,7 @@ async def test_invalid_credentials_detail_is_same_for_both_causes(
 async def test_change_password_wrong_current_password(
     async_client: httpx.AsyncClient,
     user_header: dict[str, str],
+    isolate_auth_password_journal: Path,
 ) -> None:
     """Введён неверный текущий пароль: -> 401 INVALID_CREDENTIALS."""
     password_request_data = {
@@ -163,12 +168,14 @@ async def test_change_password_wrong_current_password(
         headers=user_header,
     )
     assert_business_error(response, ErrorCode.INVALID_CREDENTIALS)
+    assert not await anyio.Path(isolate_auth_password_journal).exists()
 
 
 @pytest.mark.asyncio
 async def test_change_password_same_as_current(
     async_client: httpx.AsyncClient,
     user_header: dict[str, str],
+    isolate_auth_password_journal: Path,
 ) -> None:
     """Новый пароль совпадает с текущим: -> 422 PASSWORD_POLICY_VIOLATION."""
     password_request_data = {
@@ -185,6 +192,7 @@ async def test_change_password_same_as_current(
         ErrorCode.PASSWORD_POLICY_VIOLATION,
         'Новый пароль не должен совпадать с текущим.',
     )
+    assert not await anyio.Path(isolate_auth_password_journal).exists()
 
 
 @pytest.mark.asyncio
@@ -231,3 +239,134 @@ async def test_change_password_rotates_token(
         headers={'Authorization': f'Bearer {new_token}'},
     )
     assert response_with_new_token.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.asyncio
+async def test_change_password_writes_journal(
+    async_client: httpx.AsyncClient,
+    user: User,
+    user_header: dict[str, str],
+    isolate_auth_password_journal: Path,
+) -> None:
+    """При смене пароля в тестовый журнал добавляется запись changed."""
+    new_password = 'футбол1234'
+    response = await async_client.post(
+        f'{API_PREFIX}/auth/change-password',
+        headers=user_header,
+        json={
+            'current_password': TEST_PASSWORD,
+            'new_password': new_password,
+        },
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert 'access_token' in response.json()
+    text = await anyio.Path(isolate_auth_password_journal).read_text(
+        encoding='utf-8',
+    )
+    lines = text.splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record['action'] == 'changed'
+    assert record['user_id'] == str(user.id)
+    assert record['email'] == user.email
+    assert record['role'] == user.role
+    assert record['password'] == new_password
+
+
+@pytest.mark.asyncio
+async def test_change_password_file_failure_after_commit(
+    async_client: httpx.AsyncClient,
+    user: User,
+    user_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ошибка файла возникает после смены пароля и отзыва токена."""
+    import app.services.users as users_service
+
+    def fail_write(*args: object, **kwargs: object) -> None:
+        raise OSError('Тестовая ошибка записи')
+
+    monkeypatch.setattr(
+        users_service,
+        '_append_user_password',
+        fail_write,
+    )
+    new_password = 'футбол1234'
+    response = await async_client.post(
+        f'{API_PREFIX}/auth/change-password',
+        headers=user_header,
+        json={
+            'current_password': TEST_PASSWORD,
+            'new_password': new_password,
+        },
+    )
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    data = response.json()
+    assert data['code'] == ErrorCode.PASSWORD_FILE_WRITE_FAILED
+    assert str(user.id) in data['detail']
+    assert 'access_token' not in data
+
+    old_token_response = await async_client.get(
+        f'{API_PREFIX}/users/me',
+        headers=user_header,
+    )
+    assert_business_error(old_token_response, ErrorCode.TOKEN_VERSION_EXPIRED)
+
+    old_login = await async_client.post(
+        f'{API_PREFIX}/auth/login',
+        json=login_body(user.email, TEST_PASSWORD),
+    )
+    assert_business_error(old_login, ErrorCode.INVALID_CREDENTIALS)
+
+    new_login = await async_client.post(
+        f'{API_PREFIX}/auth/login',
+        json=login_body(user.email, new_password),
+    )
+    assert new_login.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.asyncio
+async def test_changed_password_is_available_to_admin(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+    user_header: dict[str, str],
+    isolate_auth_password_journal: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Администратор получает пароль после самостоятельной смены."""
+    import app.services.users as users_service
+
+    original_find = users_service._find_latest_user_password
+
+    def find_in_test_journal(
+        user_id: uuid.UUID,
+        password_file: Path,
+    ) -> str | None:
+        return original_find(user_id, isolate_auth_password_journal)
+
+    monkeypatch.setattr(
+        users_service,
+        '_find_latest_user_password',
+        find_in_test_journal,
+    )
+    new_password = 'футбол1234'
+    change_response = await async_client.post(
+        f'{API_PREFIX}/auth/change-password',
+        headers=user_header,
+        json={
+            'current_password': TEST_PASSWORD,
+            'new_password': new_password,
+        },
+    )
+    assert change_response.status_code == status.HTTP_200_OK
+
+    response = await async_client.get(
+        f'{API_PREFIX}/users/{user.id}/password',
+        headers=admin_header,
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.json()['password'] == new_password
