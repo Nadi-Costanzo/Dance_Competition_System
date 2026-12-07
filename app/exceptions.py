@@ -33,7 +33,7 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
         'Пароль не соответствует требованиям безопасности.'
     ),
     ErrorCode.PASSWORD_FILE_WRITE_FAILED: (
-        'Не удалось записать пароль в файл.'
+        'Запись пароля в журнал не подтверждена.'
     ),
     ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: (
         'Категория судейства указывается только для сертифицированных судей. '

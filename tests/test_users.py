@@ -931,6 +931,13 @@ async def test_create_user_when_password_file_write_fails(
         )
 
     assert user is not None
+    assert data['detail'] == (
+        'Пользователь создан в базе. Запись пароля в журнал '
+        'не подтверждена — она могла быть выполнена. Проверьте '
+        'журнал users_password.txt; если записи нет или журнал '
+        'повреждён, восстановите его и при необходимости выполните '
+        f'сброс. ID пользователя: {user.id}.'
+    )
     assert str(user.id) in data['detail']
     assert 'Пользователь создан' in data['detail']
 
@@ -1715,10 +1722,15 @@ async def test_reset_user_password_when_file_write_fails(
     data = response.json()
     assert data['code'] == ErrorCode.PASSWORD_FILE_WRITE_FAILED
     assert str(user.id) in data['detail']
-
+    assert data['detail'] == (
+        'Пароль изменён в базе. Запись в журнал не подтверждена — '
+        'она могла быть выполнена. Проверьте журнал '
+        'users_password.txt; если записи нет или журнал повреждён, '
+        'восстановите его и при необходимости выполните сброс. '
+        f'ID пользователя: {user.id}.'
+    )
     async with test_session_factory() as session:
         saved = await session.get(User, user.id)
-
     assert saved is not None
     assert saved.password_hash != user.password_hash
     assert saved.token_version == user.token_version + 1

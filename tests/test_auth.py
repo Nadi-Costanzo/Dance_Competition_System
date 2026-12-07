@@ -307,6 +307,13 @@ async def test_change_password_file_failure_after_commit(
     data = response.json()
     assert data['code'] == ErrorCode.PASSWORD_FILE_WRITE_FAILED
     assert str(user.id) in data['detail']
+    assert data['detail'] == (
+        'Пароль изменён в базе. Запись в журнал не подтверждена — '
+        'она могла быть выполнена. Проверьте журнал '
+        'users_password.txt; если записи нет или журнал повреждён, '
+        'восстановите его и при необходимости выполните сброс. '
+        f'ID пользователя: {user.id}.'
+    )
     assert 'access_token' not in data
 
     old_token_response = await async_client.get(
