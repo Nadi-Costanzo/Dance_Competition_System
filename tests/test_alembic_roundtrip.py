@@ -3,6 +3,8 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
+from sqlalchemy import create_engine, inspect
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -81,3 +83,30 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
     result = run_alembic(test_db_path, 'upgrade', 'head')
     assert result.returncode == 0, result.stderr
     assert read_current_revision(test_db_path) == expected_revision
+    engine = create_engine(f'sqlite:///{test_db_path.as_posix()}')
+    try:
+        inspector = inspect(engine)
+
+        assert set(inspector.get_table_names()) == {
+            'alembic_version',
+            'users',
+        }
+
+        indexes = {item['name'] for item in inspector.get_indexes('users')}
+        assert indexes == {'ix_users_name', 'ix_users_surname'}
+
+        unique_constraints = {
+            item['name'] for item in inspector.get_unique_constraints('users')
+        }
+        assert unique_constraints == {'uq_users_email'}
+
+        check_constraints = {
+            item['name'] for item in inspector.get_check_constraints('users')
+        }
+        assert check_constraints == {
+            'ck_users_valid_role',
+            'ck_users_valid_judge_category',
+            'ck_users_valid_sync_origin',
+        }
+    finally:
+        engine.dispose()
