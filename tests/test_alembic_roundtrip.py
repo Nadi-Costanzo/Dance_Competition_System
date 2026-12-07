@@ -2,8 +2,17 @@ import os
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import cast
 
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import (
+    CheckConstraint,
+    Table,
+    UniqueConstraint,
+    create_engine,
+    inspect,
+)
+
+from app.models.user import User
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,10 +108,26 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             item['name'] for item in inspector.get_unique_constraints('users')
         }
         assert unique_constraints == {'uq_users_email'}
-
+        user_table = cast(Table, User.__table__)
         check_constraints = {
             item['name'] for item in inspector.get_check_constraints('users')
         }
+        model_indexes = {index.name for index in user_table.indexes}
+        assert indexes == model_indexes
+
+        model_unique_constraints = {
+            constraint.name
+            for constraint in user_table.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        assert unique_constraints == model_unique_constraints
+
+        model_check_constraints = {
+            constraint.name
+            for constraint in user_table.constraints
+            if isinstance(constraint, CheckConstraint)
+        }
+        assert check_constraints == model_check_constraints
         assert check_constraints == {
             'ck_users_valid_role',
             'ck_users_valid_judge_category',
