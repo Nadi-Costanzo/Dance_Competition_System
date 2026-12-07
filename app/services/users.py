@@ -3,7 +3,7 @@ import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, TextIO, cast
 
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
@@ -35,7 +35,10 @@ def _save_temporary_password(password: str, password_file: Path) -> None:
     Порядок важен: если запись не удалась, администратор не фиксируется
     и следующий запуск создаст его заново.
     """
-    password_file.write_text(password, encoding='utf-8')
+    with _open_password_file(password_file, append=False) as file:
+        file.write(password)
+        file.flush()
+        os.fsync(file.fileno())
 
 
 def _announce_first_admin(password: str, password_file: Path) -> None:
@@ -91,10 +94,7 @@ def _append_user_password(
         'role': role.value,
         'password': password,
     }
-    file_descriptor = os.open(
-        password_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
-    )
-    with os.fdopen(file_descriptor, 'a', encoding='utf-8') as file:
+    with _open_password_file(password_file, append=True) as file:
         file.write(json.dumps(record, ensure_ascii=False) + '\n')
         file.flush()
         os.fsync(file.fileno())
@@ -381,3 +381,30 @@ async def update_user(
         logger.info('Деактивация пользователя %s.', user.id)
     logger.info('Успешно обновлены данные пользователя %s.', user.id)
     return user
+
+
+def _open_password_file(password_file: Path, *, append: bool) -> TextIO:
+    """Открывает файл паролей; на POSIX устанавливает права 0o600."""
+    flags = os.O_WRONLY | os.O_CREAT
+    if append:
+        flags |= os.O_APPEND
+
+    file_descriptor = os.open(password_file, flags, 0o600)
+    try:
+        if os.name == 'posix':
+            fchmod = getattr(os, 'fchmod', None)
+            if fchmod is None:
+                raise OSError('Не удалось установить права файла паролей.')
+            fchmod(file_descriptor, 0o600)
+
+        if not append:
+            os.ftruncate(file_descriptor, 0)
+
+        mode = 'a' if append else 'w'
+        return cast(
+            TextIO,
+            os.fdopen(file_descriptor, mode, encoding='utf-8'),
+        )
+    except BaseException:
+        os.close(file_descriptor)
+        raise

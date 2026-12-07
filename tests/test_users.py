@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import stat
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -2120,3 +2121,51 @@ async def test_concurrent_updates_preserve_one_active_admin(
     assert first_saved is not None
     assert second_saved is not None
     assert sum((first_saved.is_active, second_saved.is_active)) == 1
+
+
+@pytest.mark.skipif(
+    os.name != 'posix',
+    reason='Права 0o600 проверяются только на POSIX',
+)
+@pytest.mark.parametrize(
+    'file_kind',
+    [
+        pytest.param('first_admin', id='first-admin'),
+        pytest.param('journal', id='journal'),
+    ],
+)
+@pytest.mark.parametrize(
+    'already_exists',
+    [
+        pytest.param(False, id='new-file'),
+        pytest.param(True, id='existing-file'),
+    ],
+)
+def test_password_file_has_owner_only_permissions(
+    tmp_path: Path,
+    file_kind: str,
+    already_exists: bool,
+) -> None:
+    """Новые и существующие файлы паролей получают права 0o600."""
+    password_file = tmp_path / 'password.txt'
+
+    if already_exists:
+        password_file.write_text('old', encoding='utf-8')
+        password_file.chmod(0o644)
+
+    if file_kind == 'first_admin':
+        users_service._save_temporary_password(
+            'test-password',
+            password_file,
+        )
+    else:
+        _append_user_password(
+            user_id=uuid.uuid4(),
+            email='user@example.com',
+            role=UserRole.USER,
+            password='test-password',
+            action='created',
+            password_file=password_file,
+        )
+
+    assert stat.S_IMODE(password_file.stat().st_mode) == 0o600
