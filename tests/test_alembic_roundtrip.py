@@ -137,6 +137,26 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             if isinstance(constraint, CheckConstraint)
         }
         assert database_checks == model_checks
+        database_unique_columns = {
+            item['name']: item['column_names']
+            for item in inspector.get_unique_constraints('users')
+        }
+        model_unique_columns = {
+            constraint.name: [column.name for column in constraint.columns]
+            for constraint in user_table.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        assert database_unique_columns == model_unique_columns
+
+        database_index_columns = {
+            item['name']: item['column_names']
+            for item in inspector.get_indexes('users')
+        }
+        model_index_columns = {
+            index.name: [column.name for column in index.columns]
+            for index in user_table.indexes
+        }
+        assert database_index_columns == model_index_columns
         assert check_constraints == model_check_constraints
         assert check_constraints == {
             'ck_users_valid_role',
