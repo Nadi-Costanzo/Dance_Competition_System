@@ -131,9 +131,11 @@ UPDATE_USERS_RESPONSES: ResponsesDict = {
     },
     status.HTTP_422_UNPROCESSABLE_CONTENT: {
         'description': (
-            'Запрос, не прошедший валидацию схемы, даёт HTTPValidationError;'
-            ' JUDGE_CATEGORY_REQUIRES_CERTIFICATION — категория судейства '
-            'указывается только для сертифицированных судей'
+            'Запрос, не прошедший валидацию схемы, даёт HTTPValidationError; '
+            'JUDGE_CATEGORY_REQUIRES_CERTIFICATION — категория судейства '
+            'указывается только для сертифицированных судей; '
+            'LAST_ADMIN_PROTECTED — нельзя удалить статус последнего '
+            'активного администратора'
         ),
     },
 }

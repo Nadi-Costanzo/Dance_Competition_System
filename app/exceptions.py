@@ -14,6 +14,7 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION: 422,
     ErrorCode.PASSWORD_RECORD_STALE: 409,
     ErrorCode.PASSWORD_FILE_READ_FAILED: 500,
+    ErrorCode.LAST_ADMIN_PROTECTED: 422,
 }
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -47,6 +48,10 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
         'Не удалось прочитать журнал паролей. '
         'Проверьте доступность файла, права доступа и кодировку UTF-8; '
         'при необходимости обратитесь к системному администратору.'
+    ),
+    ErrorCode.LAST_ADMIN_PROTECTED: (
+        'Нельзя деактивировать последнего активного администратора '
+        'или изменить его роль.'
     ),
 }
 

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import uuid
@@ -1409,6 +1410,7 @@ def test_update_user_openapi_responses() -> None:
     description_422 = responses['422']['description']
     assert 'HTTPValidationError' in description_422
     assert 'JUDGE_CATEGORY_REQUIRES_CERTIFICATION' in description_422
+    assert 'LAST_ADMIN_PROTECTED' in description_422
 
 
 def test_update_user_openapi_non_nullable_fields() -> None:
@@ -1944,3 +1946,177 @@ async def test_user_responses_include_utc_timestamps(
     assert datetime.fromisoformat(serialized['created_at']) == (
         datetime.fromisoformat('2026-01-15T09:00:00+00:00')
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'changes',
+    [
+        pytest.param({'is_active': False}, id='deactivate'),
+        pytest.param({'role': 'user'}, id='remove-admin-role'),
+    ],
+)
+async def test_update_rejects_removing_last_active_admin(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    changes: dict[str, object],
+) -> None:
+    """Последнего активного администратора нельзя отключить или разжаловать."""
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{admin.id}',
+        headers=admin_header,
+        json=changes,
+    )
+
+    assert_business_error(response, ErrorCode.LAST_ADMIN_PROTECTED)
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, admin.id)
+
+    assert saved is not None
+    assert saved.role == UserRole.ADMIN
+    assert saved.is_active is True
+    assert saved.token_version == admin.token_version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'changes',
+    [
+        pytest.param({'is_active': False}, id='deactivate'),
+        pytest.param({'role': 'user'}, id='remove-admin-role'),
+    ],
+)
+async def test_update_allows_removing_admin_when_another_exists(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    create_user: Callable[..., Awaitable[User]],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    changes: dict[str, object],
+) -> None:
+    """Администратора можно изменить, если остаётся другой активный."""
+    other_admin = await create_user(
+        email='another-admin@example.com',
+        role=UserRole.ADMIN,
+    )
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{admin.id}',
+        headers=admin_header,
+        json=changes,
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, admin.id)
+        remaining = await session.get(User, other_admin.id)
+
+    assert saved is not None
+    assert remaining is not None
+    assert remaining.role == UserRole.ADMIN
+    assert remaining.is_active is True
+
+    if 'is_active' in changes:
+        assert saved.is_active is False
+        assert saved.token_version == admin.token_version + 1
+    else:
+        assert saved.role == UserRole.USER
+
+
+@pytest.mark.asyncio
+async def test_inactive_admin_does_not_allow_removing_last_active_admin(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    create_user: Callable[..., Awaitable[User]],
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Отключённый администратор не заменяет последнего активного."""
+    await create_user(
+        email='inactive-admin@example.com',
+        role=UserRole.ADMIN,
+        is_active=False,
+    )
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{admin.id}',
+        headers=admin_header,
+        json={'is_active': False},
+    )
+
+    assert_business_error(response, ErrorCode.LAST_ADMIN_PROTECTED)
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, admin.id)
+
+    assert saved is not None
+    assert saved.is_active is True
+    assert saved.token_version == admin.token_version
+
+
+@pytest.mark.asyncio
+async def test_concurrent_updates_preserve_one_active_admin(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    create_user: Callable[..., Awaitable[User]],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Два параллельных PATCH не отключают обоих администраторов."""
+    other_admin = await create_user(
+        email='second-admin@example.com',
+        role=UserRole.ADMIN,
+    )
+
+    original_update = user_crud.update_user_fields
+    both_ready = asyncio.Event()
+    arrivals = 0
+
+    async def synchronized_update(
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        data: dict[str, object],
+    ) -> User | None:
+        nonlocal arrivals
+        arrivals += 1
+        if arrivals == 2:
+            both_ready.set()
+
+        await asyncio.wait_for(both_ready.wait(), timeout=5)
+        return await original_update(session, user_id, data)
+
+    monkeypatch.setattr(
+        users_service,
+        'update_user_fields',
+        synchronized_update,
+    )
+
+    first, second = await asyncio.gather(
+        async_client.patch(
+            f'{API_PREFIX}/users/{admin.id}',
+            headers=admin_header,
+            json={'is_active': False},
+        ),
+        async_client.patch(
+            f'{API_PREFIX}/users/{other_admin.id}',
+            headers=admin_header,
+            json={'is_active': False},
+        ),
+    )
+
+    assert sorted([first.status_code, second.status_code]) == [200, 422]
+    rejected = first if first.status_code == 422 else second
+    assert_business_error(rejected, ErrorCode.LAST_ADMIN_PROTECTED)
+
+    async with test_session_factory() as session:
+        first_saved = await session.get(User, admin.id)
+        second_saved = await session.get(User, other_admin.id)
+
+    assert first_saved is not None
+    assert second_saved is not None
+    assert sum((first_saved.is_active, second_saved.is_active)) == 1

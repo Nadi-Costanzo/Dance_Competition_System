@@ -3,8 +3,10 @@ import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn
 
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import generate_password, hash_password, verify_password
@@ -297,6 +299,52 @@ async def create_user(
     return user
 
 
+async def _raise_update_rejection(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    changes: dict[str, object],
+) -> NoReturn:
+    """Определяет причину отказа условного обновления пользователя."""
+    current_user = await get_user_by_id(session, user_id, refresh=True)
+    if current_user is None:
+        raise BusinessError(
+            ErrorCode.NOT_FOUND,
+            detail=f'Пользователь {user_id} не найден.',
+        )
+
+    final_certification = changes.get(
+        'is_certified_judge', current_user.is_certified_judge
+    )
+    final_category = changes.get('judge_category', current_user.judge_category)
+    if final_category is not None and not final_certification:
+        raise BusinessError(ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION)
+
+    final_role = changes.get('role', current_user.role)
+    final_active = changes.get('is_active', current_user.is_active)
+
+    removes_active_admin = (
+        current_user.role == UserRole.ADMIN
+        and current_user.is_active
+        and (final_role != UserRole.ADMIN or final_active is False)
+    )
+    if removes_active_admin:
+        other_admin_id = await session.scalar(
+            select(User.id)
+            .where(
+                User.id != user_id,
+                User.role == UserRole.ADMIN,
+                User.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        if other_admin_id is None:
+            raise BusinessError(ErrorCode.LAST_ADMIN_PROTECTED)
+
+    raise RuntimeError(
+        'Не удалось определить причину отказа обновления пользователя.'
+    )
+
+
 async def update_user(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -325,18 +373,8 @@ async def update_user(
     if judge_category is not None and not is_certified_judge:
         raise BusinessError(ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION)
     updated_user = await update_user_fields(session, user_id, changes)
-
     if updated_user is None:
-        current_user = await get_user_by_id(session, user_id, refresh=True)
-        if current_user is None:
-            raise BusinessError(
-                ErrorCode.NOT_FOUND,
-                detail=f'Пользователь {user_id} не найден.',
-            )
-        raise BusinessError(
-            ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
-        )
-
+        await _raise_update_rejection(session, user_id, changes)
     await session.commit()
     user = updated_user
     if changes.get('is_active') is False:
