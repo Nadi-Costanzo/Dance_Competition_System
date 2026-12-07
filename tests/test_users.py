@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -1871,3 +1872,35 @@ def test_password_routes_openapi_responses() -> None:
 
     for status_code in ('200', '401', '403', '404', '500'):
         assert status_code in reset_responses
+
+
+def test_append_user_password_flushes_and_syncs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Запись передаётся в файл до вызова fsync."""
+    journal = tmp_path / 'users_password.txt'
+    user_id = uuid.uuid4()
+    real_fsync = os.fsync
+    synced_records: list[dict[str, object]] = []
+
+    def check_fsync(file_descriptor: int) -> None:
+        text = journal.read_text(encoding='utf-8')
+        record = json.loads(text)
+        synced_records.append(record)
+        real_fsync(file_descriptor)
+
+    monkeypatch.setattr(os, 'fsync', check_fsync)
+
+    _append_user_password(
+        user_id=user_id,
+        email='user@example.com',
+        role=UserRole.USER,
+        password='test-password',
+        action='created',
+        password_file=journal,
+    )
+
+    assert len(synced_records) == 1
+    assert synced_records[0]['user_id'] == str(user_id)
+    assert synced_records[0]['password'] == 'test-password'
