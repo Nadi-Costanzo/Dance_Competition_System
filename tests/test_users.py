@@ -2,6 +2,7 @@ import json
 import os
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
@@ -1904,3 +1905,42 @@ def test_append_user_password_flushes_and_syncs(
     assert len(synced_records) == 1
     assert synced_records[0]['user_id'] == str(user_id)
     assert synced_records[0]['password'] == 'test-password'
+
+
+@pytest.mark.asyncio
+async def test_user_responses_include_utc_timestamps(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+) -> None:
+    """Список и PATCH возвращают временные метки с UTC-смещением."""
+    list_response = await async_client.get(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+    )
+    assert list_response.status_code == status.HTTP_200_OK
+    user_data = next(
+        item for item in list_response.json() if item['id'] == str(user.id)
+    )
+    patch_response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'name': 'Анна'},
+    )
+    assert patch_response.status_code == status.HTTP_200_OK
+    for data in (user_data, patch_response.json()):
+        for field in ('created_at', 'updated_at'):
+            value = data[field]
+            assert value.endswith(('Z', '+00:00'))
+            assert datetime.fromisoformat(value).utcoffset() == UTC.utcoffset(
+                None
+            )
+    source_time = datetime.fromisoformat('2026-01-15T12:00:00+03:00')
+    schema = UserRead.model_validate(user).model_copy(
+        update={'created_at': source_time},
+    )
+    serialized = schema.model_dump(mode='json')
+    assert serialized['created_at'].endswith(('Z', '+00:00'))
+    assert datetime.fromisoformat(serialized['created_at']) == (
+        datetime.fromisoformat('2026-01-15T09:00:00+00:00')
+    )

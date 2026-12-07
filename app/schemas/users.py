@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import (
@@ -7,6 +7,7 @@ from pydantic import (
     EmailStr,
     Field,
     ValidationInfo,
+    field_serializer,
     field_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -59,6 +60,13 @@ class UserRead(BaseModel):
     )
     created_at: datetime = Field(description='Дата создания пользователя.')
     updated_at: datetime = Field(description='Дата изменения пользователя.')
+
+    @field_serializer('created_at', 'updated_at', when_used='json')
+    def serialize_timestamp_as_utc(self, value: datetime) -> datetime:
+        """Сериализует временную метку с UTC-смещением."""
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
 
 class UserCreate(BaseModel):
