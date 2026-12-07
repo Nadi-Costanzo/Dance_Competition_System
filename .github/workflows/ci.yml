@@ -10,7 +10,7 @@ jobs:
     name: Quality checks
     runs-on: ubuntu-latest
     env:
-      DCS_JWT_SECRET_KEY: ci-test-secret-not-a-real-key
+      DCS_JWT_SECRET_KEY: ci-test-secret-not-a-real-key-1234567890
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: quality
     env:
-      DCS_JWT_SECRET_KEY: ci-test-secret-not-a-real-key
+      DCS_JWT_SECRET_KEY: ci-test-secret-not-a-real-key-1234567890
     steps:
       - name: Checkout
         uses: actions/checkout@v4
