@@ -127,6 +127,16 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             for constraint in user_table.constraints
             if isinstance(constraint, CheckConstraint)
         }
+        database_checks = {
+            item['name']: ' '.join(item['sqltext'].split())
+            for item in inspector.get_check_constraints('users')
+        }
+        model_checks = {
+            constraint.name: ' '.join(str(constraint.sqltext).split())
+            for constraint in user_table.constraints
+            if isinstance(constraint, CheckConstraint)
+        }
+        assert database_checks == model_checks
         assert check_constraints == model_check_constraints
         assert check_constraints == {
             'ck_users_valid_role',
