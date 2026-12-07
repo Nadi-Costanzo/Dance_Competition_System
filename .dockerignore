@@ -46,3 +46,6 @@ build/
 dist/
 *.egg-info/
 .cache/
+
+# Файлы паролей не должны попадать в контекст сборки
+*_password.txt
