@@ -34,10 +34,10 @@ def isolate_auth_password_journal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Path:
     """Направляет журнал самостоятельной смены во временный файл теста."""
-    import app.services.auth as auth_service
+    from app.config import settings
 
     journal = tmp_path / 'auth_passwords.jsonl'
-    monkeypatch.setattr(auth_service, 'USERS_PASSWORD_FILE', journal)
+    monkeypatch.setattr(settings, 'users_password_file', journal)
     return journal
 
 

@@ -7,6 +7,8 @@ services:
       dockerfile: Dockerfile
     environment:
       DCS_DATABASE_URL: sqlite+aiosqlite:////app/data/dcs.db
+      DCS_USERS_PASSWORD_FILE: /app/data/users_password.txt
+      DCS_FIRST_ADMIN_PASSWORD_FILE: /app/data/admin_password.txt
       DCS_JWT_SECRET_KEY: ${DCS_JWT_SECRET_KEY:?variable is not set}
     ports:
       - "8443:8443"
@@ -16,8 +18,7 @@ services:
       - dcs_logs:/app/logs
       # сертификаты с хоста, монтируются только для чтения
       - ./certs:/certs:ro
-    command:
-      sh -c "alembic upgrade head &&
+    command: sh -c "alembic upgrade head &&
       python -m uvicorn app.main:app --host 0.0.0.0 --port 8443
       --ssl-keyfile=/certs/key.pem --ssl-certfile=/certs/cert.pem"
     healthcheck:

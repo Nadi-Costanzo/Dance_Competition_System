@@ -2169,3 +2169,33 @@ def test_password_file_has_owner_only_permissions(
         )
 
     assert stat.S_IMODE(password_file.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_password_journal_uses_configured_path(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    isolate_auth_password_journal: Path,
+) -> None:
+    """Создание и выдача пароля используют настроенный путь журнала."""
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json={
+            'email': 'configured-path@example.com',
+            'surname': 'Иванова',
+            'name': 'Анна',
+        },
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    user_id = response.json()['id']
+    assert await anyio.Path(isolate_auth_password_journal).exists()
+
+    password_response = await async_client.get(
+        f'{API_PREFIX}/users/{user_id}/password',
+        headers=admin_header,
+    )
+
+    assert password_response.status_code == status.HTTP_200_OK
+    assert password_response.json()['password']

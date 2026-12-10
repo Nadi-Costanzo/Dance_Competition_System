@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     log_dir: Path = Path('logs')
     root_path: str = ''
     jwt_secret_key: SecretStr
+    users_password_file: Path = Path('users_password.txt')
+    first_admin_password_file: Path = Path('admin_password.txt')
 
     @field_validator('jwt_secret_key')
     @classmethod

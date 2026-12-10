@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import generate_password, hash_password, verify_password
-from app.constants import FIRST_ADMIN_EMAIL, USERS_PASSWORD_FILE, UserRole
+from app.config import settings
+from app.constants import FIRST_ADMIN_EMAIL, UserRole
 from app.crud.user import (
     add_first_admin,
     add_user,
@@ -138,9 +139,11 @@ def _find_latest_user_password(
 async def get_user_password(
     session: AsyncSession,
     user_id: uuid.UUID,
-    password_file: Path = USERS_PASSWORD_FILE,
+    password_file: Path | None = None,
 ) -> UserPasswordRead:
     """Возвращает пароль, если он соответствует хешу пользователя."""
+    if password_file is None:
+        password_file = settings.users_password_file
     user = await get_user_by_id(session, user_id)
     if user is None:
         raise BusinessError(
@@ -178,9 +181,11 @@ async def get_user_password(
 async def reset_user_password(
     session: AsyncSession,
     user_id: uuid.UUID,
-    password_file: Path = USERS_PASSWORD_FILE,
+    password_file: Path | None = None,
 ) -> User:
     """Сбрасывает пароль пользователя и отзывает старые токены."""
+    if password_file is None:
+        password_file = settings.users_password_file
     user = await get_user_by_id(session, user_id)
     if user is None:
         raise BusinessError(
@@ -240,13 +245,15 @@ async def create_user(
     email: str,
     surname: str,
     name: str,
-    password_file: Path = USERS_PASSWORD_FILE,
+    password_file: Path | None = None,
     patronymic: str | None = None,
     role: UserRole = UserRole.USER,
     is_certified_judge: bool = False,
     judge_category: str | None = None,
 ) -> User:
     """Создаёт и возвращает пользователя, пароль записывает в файл."""
+    if password_file is None:
+        password_file = settings.users_password_file
     if await get_user_by_email(session, email) is not None:
         raise BusinessError(ErrorCode.EMAIL_ALREADY_EXISTS)
     if judge_category is not None and not is_certified_judge:
