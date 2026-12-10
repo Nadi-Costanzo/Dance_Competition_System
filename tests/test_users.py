@@ -1,6 +1,10 @@
+import asyncio
 import json
+import os
+import stat
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
@@ -931,6 +935,13 @@ async def test_create_user_when_password_file_write_fails(
         )
 
     assert user is not None
+    assert data['detail'] == (
+        'Пользователь создан в базе. Запись пароля в журнал '
+        'не подтверждена — она могла быть выполнена. Проверьте '
+        'журнал users_password.txt; если записи нет или журнал '
+        'повреждён, восстановите его и при необходимости выполните '
+        f'сброс. ID пользователя: {user.id}.'
+    )
     assert str(user.id) in data['detail']
     assert 'Пользователь создан' in data['detail']
 
@@ -1400,6 +1411,7 @@ def test_update_user_openapi_responses() -> None:
     description_422 = responses['422']['description']
     assert 'HTTPValidationError' in description_422
     assert 'JUDGE_CATEGORY_REQUIRES_CERTIFICATION' in description_422
+    assert 'LAST_ADMIN_PROTECTED' in description_422
 
 
 def test_update_user_openapi_non_nullable_fields() -> None:
@@ -1715,10 +1727,15 @@ async def test_reset_user_password_when_file_write_fails(
     data = response.json()
     assert data['code'] == ErrorCode.PASSWORD_FILE_WRITE_FAILED
     assert str(user.id) in data['detail']
-
+    assert data['detail'] == (
+        'Пароль изменён в базе. Запись в журнал не подтверждена — '
+        'она могла быть выполнена. Проверьте журнал '
+        'users_password.txt; если записи нет или журнал повреждён, '
+        'восстановите его и при необходимости выполните сброс. '
+        f'ID пользователя: {user.id}.'
+    )
     async with test_session_factory() as session:
         saved = await session.get(User, user.id)
-
     assert saved is not None
     assert saved.password_hash != user.password_hash
     assert saved.token_version == user.token_version + 1
@@ -1859,3 +1876,326 @@ def test_password_routes_openapi_responses() -> None:
 
     for status_code in ('200', '401', '403', '404', '500'):
         assert status_code in reset_responses
+
+
+def test_append_user_password_flushes_and_syncs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Запись передаётся в файл до вызова fsync."""
+    journal = tmp_path / 'users_password.txt'
+    user_id = uuid.uuid4()
+    real_fsync = os.fsync
+    synced_records: list[dict[str, object]] = []
+
+    def check_fsync(file_descriptor: int) -> None:
+        text = journal.read_text(encoding='utf-8')
+        record = json.loads(text)
+        synced_records.append(record)
+        real_fsync(file_descriptor)
+
+    monkeypatch.setattr(os, 'fsync', check_fsync)
+
+    _append_user_password(
+        user_id=user_id,
+        email='user@example.com',
+        role=UserRole.USER,
+        password='test-password',
+        action='created',
+        password_file=journal,
+    )
+
+    assert len(synced_records) == 1
+    assert synced_records[0]['user_id'] == str(user_id)
+    assert synced_records[0]['password'] == 'test-password'
+
+
+@pytest.mark.asyncio
+async def test_user_responses_include_utc_timestamps(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    user: User,
+) -> None:
+    """Список и PATCH возвращают временные метки с UTC-смещением."""
+    list_response = await async_client.get(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+    )
+    assert list_response.status_code == status.HTTP_200_OK
+    user_data = next(
+        item for item in list_response.json() if item['id'] == str(user.id)
+    )
+    patch_response = await async_client.patch(
+        f'{API_PREFIX}/users/{user.id}',
+        headers=admin_header,
+        json={'name': 'Анна'},
+    )
+    assert patch_response.status_code == status.HTTP_200_OK
+    for data in (user_data, patch_response.json()):
+        for field in ('created_at', 'updated_at'):
+            value = data[field]
+            assert value.endswith(('Z', '+00:00'))
+            assert datetime.fromisoformat(value).utcoffset() == UTC.utcoffset(
+                None
+            )
+    source_time = datetime.fromisoformat('2026-01-15T12:00:00+03:00')
+    schema = UserRead.model_validate(user).model_copy(
+        update={'created_at': source_time},
+    )
+    serialized = schema.model_dump(mode='json')
+    assert serialized['created_at'].endswith(('Z', '+00:00'))
+    assert datetime.fromisoformat(serialized['created_at']) == (
+        datetime.fromisoformat('2026-01-15T09:00:00+00:00')
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'changes',
+    [
+        pytest.param({'is_active': False}, id='deactivate'),
+        pytest.param({'role': 'user'}, id='remove-admin-role'),
+    ],
+)
+async def test_update_rejects_removing_last_active_admin(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    changes: dict[str, object],
+) -> None:
+    """Последнего активного администратора нельзя отключить или разжаловать."""
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{admin.id}',
+        headers=admin_header,
+        json=changes,
+    )
+
+    assert_business_error(response, ErrorCode.LAST_ADMIN_PROTECTED)
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, admin.id)
+
+    assert saved is not None
+    assert saved.role == UserRole.ADMIN
+    assert saved.is_active is True
+    assert saved.token_version == admin.token_version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'changes',
+    [
+        pytest.param({'is_active': False}, id='deactivate'),
+        pytest.param({'role': 'user'}, id='remove-admin-role'),
+    ],
+)
+async def test_update_allows_removing_admin_when_another_exists(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    create_user: Callable[..., Awaitable[User]],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    changes: dict[str, object],
+) -> None:
+    """Администратора можно изменить, если остаётся другой активный."""
+    other_admin = await create_user(
+        email='another-admin@example.com',
+        role=UserRole.ADMIN,
+    )
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{admin.id}',
+        headers=admin_header,
+        json=changes,
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, admin.id)
+        remaining = await session.get(User, other_admin.id)
+
+    assert saved is not None
+    assert remaining is not None
+    assert remaining.role == UserRole.ADMIN
+    assert remaining.is_active is True
+
+    if 'is_active' in changes:
+        assert saved.is_active is False
+        assert saved.token_version == admin.token_version + 1
+    else:
+        assert saved.role == UserRole.USER
+
+
+@pytest.mark.asyncio
+async def test_inactive_admin_does_not_allow_removing_last_active_admin(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    create_user: Callable[..., Awaitable[User]],
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Отключённый администратор не заменяет последнего активного."""
+    await create_user(
+        email='inactive-admin@example.com',
+        role=UserRole.ADMIN,
+        is_active=False,
+    )
+
+    response = await async_client.patch(
+        f'{API_PREFIX}/users/{admin.id}',
+        headers=admin_header,
+        json={'is_active': False},
+    )
+
+    assert_business_error(response, ErrorCode.LAST_ADMIN_PROTECTED)
+
+    async with test_session_factory() as session:
+        saved = await session.get(User, admin.id)
+
+    assert saved is not None
+    assert saved.is_active is True
+    assert saved.token_version == admin.token_version
+
+
+@pytest.mark.asyncio
+async def test_concurrent_updates_preserve_one_active_admin(
+    async_client: httpx.AsyncClient,
+    admin: User,
+    admin_header: dict[str, str],
+    create_user: Callable[..., Awaitable[User]],
+    test_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Два параллельных PATCH не отключают обоих администраторов."""
+    other_admin = await create_user(
+        email='second-admin@example.com',
+        role=UserRole.ADMIN,
+    )
+
+    original_update = user_crud.update_user_fields
+    both_ready = asyncio.Event()
+    arrivals = 0
+
+    async def synchronized_update(
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        data: dict[str, object],
+    ) -> User | None:
+        nonlocal arrivals
+        arrivals += 1
+        if arrivals == 2:
+            both_ready.set()
+
+        await asyncio.wait_for(both_ready.wait(), timeout=5)
+        return await original_update(session, user_id, data)
+
+    monkeypatch.setattr(
+        users_service,
+        'update_user_fields',
+        synchronized_update,
+    )
+
+    first, second = await asyncio.gather(
+        async_client.patch(
+            f'{API_PREFIX}/users/{admin.id}',
+            headers=admin_header,
+            json={'is_active': False},
+        ),
+        async_client.patch(
+            f'{API_PREFIX}/users/{other_admin.id}',
+            headers=admin_header,
+            json={'is_active': False},
+        ),
+    )
+
+    assert sorted([first.status_code, second.status_code]) == [200, 422]
+    rejected = first if first.status_code == 422 else second
+    assert_business_error(rejected, ErrorCode.LAST_ADMIN_PROTECTED)
+
+    async with test_session_factory() as session:
+        first_saved = await session.get(User, admin.id)
+        second_saved = await session.get(User, other_admin.id)
+
+    assert first_saved is not None
+    assert second_saved is not None
+    assert sum((first_saved.is_active, second_saved.is_active)) == 1
+
+
+@pytest.mark.skipif(
+    os.name != 'posix',
+    reason='Права 0o600 проверяются только на POSIX',
+)
+@pytest.mark.parametrize(
+    'file_kind',
+    [
+        pytest.param('first_admin', id='first-admin'),
+        pytest.param('journal', id='journal'),
+    ],
+)
+@pytest.mark.parametrize(
+    'already_exists',
+    [
+        pytest.param(False, id='new-file'),
+        pytest.param(True, id='existing-file'),
+    ],
+)
+def test_password_file_has_owner_only_permissions(
+    tmp_path: Path,
+    file_kind: str,
+    already_exists: bool,
+) -> None:
+    """Новые и существующие файлы паролей получают права 0o600."""
+    password_file = tmp_path / 'password.txt'
+
+    if already_exists:
+        password_file.write_text('old', encoding='utf-8')
+        password_file.chmod(0o644)
+
+    if file_kind == 'first_admin':
+        users_service._save_temporary_password(
+            'test-password',
+            password_file,
+        )
+    else:
+        _append_user_password(
+            user_id=uuid.uuid4(),
+            email='user@example.com',
+            role=UserRole.USER,
+            password='test-password',
+            action='created',
+            password_file=password_file,
+        )
+
+    assert stat.S_IMODE(password_file.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_password_journal_uses_configured_path(
+    async_client: httpx.AsyncClient,
+    admin_header: dict[str, str],
+    isolate_auth_password_journal: Path,
+) -> None:
+    """Создание и выдача пароля используют настроенный путь журнала."""
+    response = await async_client.post(
+        f'{API_PREFIX}/users',
+        headers=admin_header,
+        json={
+            'email': 'configured-path@example.com',
+            'surname': 'Иванова',
+            'name': 'Анна',
+        },
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    user_id = response.json()['id']
+    assert await anyio.Path(isolate_auth_password_journal).exists()
+
+    password_response = await async_client.get(
+        f'{API_PREFIX}/users/{user_id}/password',
+        headers=admin_header,
+    )
+
+    assert password_response.status_code == status.HTTP_200_OK
+    assert password_response.json()['password']

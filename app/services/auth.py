@@ -4,10 +4,10 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import hash_password, verify_password
+from app.config import settings
 from app.constants import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
-    USERS_PASSWORD_FILE,
     WEAK_PASSWORDS,
     UserRole,
 )
@@ -141,7 +141,7 @@ async def change_password(
             role=UserRole(user.role),
             password=new_password,
             action='changed',
-            password_file=USERS_PASSWORD_FILE,
+            password_file=settings.users_password_file,
         )
     except OSError as error:
         logger.error(
@@ -151,9 +151,11 @@ async def change_password(
         raise BusinessError(
             ErrorCode.PASSWORD_FILE_WRITE_FAILED,
             detail=(
-                'Пароль пользователя изменён в базе, но не удалось '
-                f'подтвердить его запись в файл. ID пользователя: {user.id}. '
-                'Требуется повторный сброс пароля администратором.'
+                'Пароль изменён в базе. Запись в журнал не подтверждена — '
+                'она могла быть выполнена. Проверьте журнал '
+                'users_password.txt; если записи нет или журнал повреждён, '
+                'восстановите его и при необходимости выполните сброс. '
+                f'ID пользователя: {user.id}.'
             ),
         ) from error
     return new_token_version

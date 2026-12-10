@@ -1,7 +1,8 @@
 import uuid
 
-from sqlalchemy import literal, or_, select, update
+from sqlalchemy import and_, exists, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.constants import FIRST_ADMIN_EMAIL, UserRole
 from app.logging_config import get_logger
@@ -165,10 +166,10 @@ async def update_user_fields(
     user_id: uuid.UUID,
     data: dict[str, object],
 ) -> User | None:
-    """Обновляет поля, если итоговое сочетание категории допустимо.
+    """Обновляет поля с проверкой категории и последнего администратора.
 
     При is_active=False атомарно увеличивает token_version.
-    Проверки и фиксацию транзакции выполняет вызывающий слой.
+    Дополнительные проверки и фиксацию транзакции выполняет вызывающий слой.
     """
     final_certification = (
         literal(data['is_certified_judge'])
@@ -180,7 +181,27 @@ async def update_user_fields(
         if 'judge_category' in data
         else User.judge_category
     )
-
+    final_role = literal(data['role']) if 'role' in data else User.role
+    final_active = (
+        literal(data['is_active']) if 'is_active' in data else User.is_active
+    )
+    other_user = aliased(User)
+    another_active_admin = exists(
+        select(1).where(
+            other_user.id != User.id,
+            other_user.role == UserRole.ADMIN,
+            other_user.is_active.is_(True),
+        )
+    ).correlate(User)
+    preserves_active_admin = or_(
+        User.role != UserRole.ADMIN,
+        User.is_active.is_(False),
+        and_(
+            final_role == UserRole.ADMIN,
+            final_active.is_(True),
+        ),
+        another_active_admin,
+    )
     values = dict(data)
     if data.get('is_active') is False:
         values['token_version'] = User.token_version + 1
@@ -193,6 +214,7 @@ async def update_user_fields(
                 final_category.is_(None),
                 final_certification.is_(True),
             ),
+            preserves_active_admin,
         )
         .values(**values)
         .returning(User)

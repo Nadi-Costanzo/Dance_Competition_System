@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api import auth, health, users
 from app.config import settings
-from app.constants import API_PREFIX, FIRST_ADMIN_PASSWORD_FILE
+from app.constants import API_PREFIX
 from app.database import AsyncSessionLocal, async_engine, initialize_database
 from app.exceptions import (
     ERROR_HTTP_STATUS,
@@ -39,7 +39,10 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
             raise
         try:
             async with AsyncSessionLocal() as session:
-                await ensure_first_admin(session, FIRST_ADMIN_PASSWORD_FILE)
+                await ensure_first_admin(
+                    session,
+                    settings.first_admin_password_file,
+                )
         except Exception:
             logger.exception(
                 'Приложение не запущено: '

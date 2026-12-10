@@ -2,6 +2,17 @@ import os
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import cast
+
+from sqlalchemy import (
+    CheckConstraint,
+    Table,
+    UniqueConstraint,
+    create_engine,
+    inspect,
+)
+
+from app.models.user import User
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -81,3 +92,76 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
     result = run_alembic(test_db_path, 'upgrade', 'head')
     assert result.returncode == 0, result.stderr
     assert read_current_revision(test_db_path) == expected_revision
+    engine = create_engine(f'sqlite:///{test_db_path.as_posix()}')
+    try:
+        inspector = inspect(engine)
+
+        assert set(inspector.get_table_names()) == {
+            'alembic_version',
+            'users',
+        }
+
+        indexes = {item['name'] for item in inspector.get_indexes('users')}
+        assert indexes == {'ix_users_name', 'ix_users_surname'}
+
+        unique_constraints = {
+            item['name'] for item in inspector.get_unique_constraints('users')
+        }
+        assert unique_constraints == {'uq_users_email'}
+        user_table = cast(Table, User.__table__)
+        check_constraints = {
+            item['name'] for item in inspector.get_check_constraints('users')
+        }
+        model_indexes = {index.name for index in user_table.indexes}
+        assert indexes == model_indexes
+
+        model_unique_constraints = {
+            constraint.name
+            for constraint in user_table.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        assert unique_constraints == model_unique_constraints
+
+        model_check_constraints = {
+            constraint.name
+            for constraint in user_table.constraints
+            if isinstance(constraint, CheckConstraint)
+        }
+        database_checks = {
+            item['name']: ' '.join(item['sqltext'].split())
+            for item in inspector.get_check_constraints('users')
+        }
+        model_checks = {
+            constraint.name: ' '.join(str(constraint.sqltext).split())
+            for constraint in user_table.constraints
+            if isinstance(constraint, CheckConstraint)
+        }
+        assert database_checks == model_checks
+        database_unique_columns = {
+            item['name']: item['column_names']
+            for item in inspector.get_unique_constraints('users')
+        }
+        model_unique_columns = {
+            constraint.name: [column.name for column in constraint.columns]
+            for constraint in user_table.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        assert database_unique_columns == model_unique_columns
+
+        database_index_columns = {
+            item['name']: item['column_names']
+            for item in inspector.get_indexes('users')
+        }
+        model_index_columns = {
+            index.name: [column.name for column in index.columns]
+            for index in user_table.indexes
+        }
+        assert database_index_columns == model_index_columns
+        assert check_constraints == model_check_constraints
+        assert check_constraints == {
+            'ck_users_valid_role',
+            'ck_users_valid_judge_category',
+            'ck_users_valid_sync_origin',
+        }
+    finally:
+        engine.dispose()

@@ -3,12 +3,15 @@ import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn, TextIO, cast
 
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import generate_password, hash_password, verify_password
-from app.constants import FIRST_ADMIN_EMAIL, USERS_PASSWORD_FILE, UserRole
+from app.config import settings
+from app.constants import FIRST_ADMIN_EMAIL, UserRole
 from app.crud.user import (
     add_first_admin,
     add_user,
@@ -33,7 +36,10 @@ def _save_temporary_password(password: str, password_file: Path) -> None:
     Порядок важен: если запись не удалась, администратор не фиксируется
     и следующий запуск создаст его заново.
     """
-    password_file.write_text(password, encoding='utf-8')
+    with _open_password_file(password_file, append=False) as file:
+        file.write(password)
+        file.flush()
+        os.fsync(file.fileno())
 
 
 def _announce_first_admin(password: str, password_file: Path) -> None:
@@ -89,10 +95,7 @@ def _append_user_password(
         'role': role.value,
         'password': password,
     }
-    file_descriptor = os.open(
-        password_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
-    )
-    with os.fdopen(file_descriptor, 'a', encoding='utf-8') as file:
+    with _open_password_file(password_file, append=True) as file:
         file.write(json.dumps(record, ensure_ascii=False) + '\n')
         file.flush()
         os.fsync(file.fileno())
@@ -136,9 +139,11 @@ def _find_latest_user_password(
 async def get_user_password(
     session: AsyncSession,
     user_id: uuid.UUID,
-    password_file: Path = USERS_PASSWORD_FILE,
+    password_file: Path | None = None,
 ) -> UserPasswordRead:
     """Возвращает пароль, если он соответствует хешу пользователя."""
+    if password_file is None:
+        password_file = settings.users_password_file
     user = await get_user_by_id(session, user_id)
     if user is None:
         raise BusinessError(
@@ -176,9 +181,11 @@ async def get_user_password(
 async def reset_user_password(
     session: AsyncSession,
     user_id: uuid.UUID,
-    password_file: Path = USERS_PASSWORD_FILE,
+    password_file: Path | None = None,
 ) -> User:
     """Сбрасывает пароль пользователя и отзывает старые токены."""
+    if password_file is None:
+        password_file = settings.users_password_file
     user = await get_user_by_id(session, user_id)
     if user is None:
         raise BusinessError(
@@ -221,9 +228,11 @@ async def reset_user_password(
         raise BusinessError(
             ErrorCode.PASSWORD_FILE_WRITE_FAILED,
             detail=(
-                'Пароль пользователя изменён в базе, но не удалось '
-                f'подтвердить его запись в файл. ID пользователя: {user.id}. '
-                'Требуется повторный сброс пароля.'
+                'Пароль изменён в базе. Запись в журнал не подтверждена — '
+                'она могла быть выполнена. Проверьте журнал '
+                'users_password.txt; если записи нет или журнал повреждён, '
+                'восстановите его и при необходимости выполните сброс. '
+                f'ID пользователя: {user.id}.'
             ),
         ) from error
 
@@ -236,13 +245,15 @@ async def create_user(
     email: str,
     surname: str,
     name: str,
-    password_file: Path = USERS_PASSWORD_FILE,
+    password_file: Path | None = None,
     patronymic: str | None = None,
     role: UserRole = UserRole.USER,
     is_certified_judge: bool = False,
     judge_category: str | None = None,
 ) -> User:
     """Создаёт и возвращает пользователя, пароль записывает в файл."""
+    if password_file is None:
+        password_file = settings.users_password_file
     if await get_user_by_email(session, email) is not None:
         raise BusinessError(ErrorCode.EMAIL_ALREADY_EXISTS)
     if judge_category is not None and not is_certified_judge:
@@ -284,12 +295,61 @@ async def create_user(
         raise BusinessError(
             ErrorCode.PASSWORD_FILE_WRITE_FAILED,
             detail=(
-                'Пользователь создан, но не удалось подтвердить запись пароля '
-                f'в файл. ID пользователя: {user.id}. Требуется сброс пароля.'
+                'Пользователь создан в базе. Запись пароля в журнал '
+                'не подтверждена — она могла быть выполнена. Проверьте '
+                'журнал users_password.txt; если записи нет или журнал '
+                'повреждён, восстановите его и при необходимости выполните '
+                f'сброс. ID пользователя: {user.id}.'
             ),
         ) from error
     logger.info('Пароль пользователя %s записан в файл.', user.id)
     return user
+
+
+async def _raise_update_rejection(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    changes: dict[str, object],
+) -> NoReturn:
+    """Определяет причину отказа условного обновления пользователя."""
+    current_user = await get_user_by_id(session, user_id, refresh=True)
+    if current_user is None:
+        raise BusinessError(
+            ErrorCode.NOT_FOUND,
+            detail=f'Пользователь {user_id} не найден.',
+        )
+
+    final_certification = changes.get(
+        'is_certified_judge', current_user.is_certified_judge
+    )
+    final_category = changes.get('judge_category', current_user.judge_category)
+    if final_category is not None and not final_certification:
+        raise BusinessError(ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION)
+
+    final_role = changes.get('role', current_user.role)
+    final_active = changes.get('is_active', current_user.is_active)
+
+    removes_active_admin = (
+        current_user.role == UserRole.ADMIN
+        and current_user.is_active
+        and (final_role != UserRole.ADMIN or final_active is False)
+    )
+    if removes_active_admin:
+        other_admin_id = await session.scalar(
+            select(User.id)
+            .where(
+                User.id != user_id,
+                User.role == UserRole.ADMIN,
+                User.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        if other_admin_id is None:
+            raise BusinessError(ErrorCode.LAST_ADMIN_PROTECTED)
+
+    raise RuntimeError(
+        'Не удалось определить причину отказа обновления пользователя.'
+    )
 
 
 async def update_user(
@@ -320,21 +380,38 @@ async def update_user(
     if judge_category is not None and not is_certified_judge:
         raise BusinessError(ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION)
     updated_user = await update_user_fields(session, user_id, changes)
-
     if updated_user is None:
-        current_user = await get_user_by_id(session, user_id, refresh=True)
-        if current_user is None:
-            raise BusinessError(
-                ErrorCode.NOT_FOUND,
-                detail=f'Пользователь {user_id} не найден.',
-            )
-        raise BusinessError(
-            ErrorCode.JUDGE_CATEGORY_REQUIRES_CERTIFICATION,
-        )
-
+        await _raise_update_rejection(session, user_id, changes)
     await session.commit()
     user = updated_user
     if changes.get('is_active') is False:
         logger.info('Деактивация пользователя %s.', user.id)
     logger.info('Успешно обновлены данные пользователя %s.', user.id)
     return user
+
+
+def _open_password_file(password_file: Path, *, append: bool) -> TextIO:
+    """Открывает файл паролей; на POSIX устанавливает права 0o600."""
+    flags = os.O_WRONLY | os.O_CREAT
+    if append:
+        flags |= os.O_APPEND
+
+    file_descriptor = os.open(password_file, flags, 0o600)
+    try:
+        if os.name == 'posix':
+            fchmod = getattr(os, 'fchmod', None)
+            if fchmod is None:
+                raise OSError('Не удалось установить права файла паролей.')
+            fchmod(file_descriptor, 0o600)
+
+        if not append:
+            os.ftruncate(file_descriptor, 0)
+
+        mode = 'a' if append else 'w'
+        return cast(
+            TextIO,
+            os.fdopen(file_descriptor, mode, encoding='utf-8'),
+        )
+    except BaseException:
+        os.close(file_descriptor)
+        raise
