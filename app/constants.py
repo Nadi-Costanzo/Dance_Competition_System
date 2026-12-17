@@ -114,6 +114,16 @@ class SyncOrigin(StrEnum):
     CLOUD = 'cloud'
 
 
+# CLUBS
+CLUB_NAME_MAX_LENGTH: int = 255
+"""Максимальная длина названия клуба."""
+
+CITY_MAX_LENGTH: int = 100
+"""Максимальная длина названия города, в котором зарегистрирован клуб."""
+
+ADDRESS_MAX_LENGTH: int = 255
+"""Максимальная длина поля адрес клуба."""
+
 # JWT и аутентификация пользователей
 
 ACCESS_TOKEN_LIFETIME_HOURS = 12

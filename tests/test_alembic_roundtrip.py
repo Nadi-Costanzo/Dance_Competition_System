@@ -98,9 +98,53 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
 
         assert set(inspector.get_table_names()) == {
             'alembic_version',
+            'club_memberships',
+            'clubs',
             'users',
         }
+        club_columns = {
+            column['name']: column for column in inspector.get_columns('clubs')
+        }
+        assert set(club_columns) == {
+            'id',
+            'name',
+            'city',
+            'address',
+            'is_active',
+            'created_at',
+            'updated_at',
+        }
+        assert not club_columns['name']['nullable']
+        assert not club_columns['city']['nullable']
+        assert club_columns['address']['nullable']
 
+        membership_columns = {
+            column['name']: column
+            for column in inspector.get_columns('club_memberships')
+        }
+        assert set(membership_columns) == {
+            'id',
+            'user_id',
+            'club_id',
+            'role',
+            'created_at',
+        }
+        assert not membership_columns['user_id']['nullable']
+        assert not membership_columns['club_id']['nullable']
+        assert not membership_columns['role']['nullable']
+
+        foreign_keys = {
+            (
+                tuple(key['constrained_columns']),
+                key['referred_table'],
+                tuple(key['referred_columns']),
+            )
+            for key in inspector.get_foreign_keys('club_memberships')
+        }
+        assert foreign_keys == {
+            (('user_id',), 'users', ('id',)),
+            (('club_id',), 'clubs', ('id',)),
+        }
         indexes = {item['name'] for item in inspector.get_indexes('users')}
         assert indexes == {'ix_users_name', 'ix_users_surname'}
 
