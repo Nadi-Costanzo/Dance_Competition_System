@@ -15,6 +15,8 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.PASSWORD_RECORD_STALE: 409,
     ErrorCode.PASSWORD_FILE_READ_FAILED: 500,
     ErrorCode.LAST_ADMIN_PROTECTED: 422,
+    ErrorCode.CLUB_MEMBERSHIP_ALREADY_EXISTS: 409,
+    ErrorCode.CLUB_LEADER_INACTIVE: 422,
 }
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
@@ -52,6 +54,12 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.LAST_ADMIN_PROTECTED: (
         'Нельзя деактивировать последнего активного администратора '
         'или изменить его роль.'
+    ),
+    ErrorCode.CLUB_MEMBERSHIP_ALREADY_EXISTS: (
+        'Выбранный пользователь уже состоит в клубе.'
+    ),
+    ErrorCode.CLUB_LEADER_INACTIVE: (
+        'Неактивного пользователя нельзя назначить руководителем.'
     ),
 }
 
