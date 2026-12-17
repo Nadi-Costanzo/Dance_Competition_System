@@ -93,6 +93,7 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
     result = run_alembic(test_db_path, 'upgrade', 'head')
     assert result.returncode == 0, result.stderr
     assert read_current_revision(test_db_path) == expected_revision
+
     engine = create_engine(f'sqlite:///{test_db_path.as_posix()}')
     try:
         inspector = inspect(engine)
@@ -101,8 +102,37 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             'alembic_version',
             'club_memberships',
             'clubs',
+            'dance_classes',
             'users',
         }
+
+        dance_class_columns = {
+            column['name']: column
+            for column in inspector.get_columns('dance_classes')
+        }
+        assert set(dance_class_columns) == {
+            'id',
+            'code',
+            'order',
+            'note',
+            'is_active',
+            'created_at',
+            'updated_at',
+        }
+        assert not dance_class_columns['code']['nullable']
+        assert not dance_class_columns['order']['nullable']
+        assert dance_class_columns['note']['nullable']
+        assert not dance_class_columns['is_active']['nullable']
+
+        dance_class_uniques = {
+            constraint['name']: constraint['column_names']
+            for constraint in inspector.get_unique_constraints('dance_classes')
+        }
+        assert dance_class_uniques == {
+            'uq_dance_classes_code': ['code'],
+            'uq_dance_classes_order': ['order'],
+        }
+
         club_columns = {
             column['name']: column for column in inspector.get_columns('clubs')
         }
@@ -146,6 +176,7 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             (('user_id',), 'users', ('id',)),
             (('club_id',), 'clubs', ('id',)),
         }
+
         membership_indexes = {
             index['name']: index
             for index in inspector.get_indexes('club_memberships')
@@ -192,6 +223,7 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             item['name'] for item in inspector.get_unique_constraints('users')
         }
         assert unique_constraints == {'uq_users_email'}
+
         user_table = cast(Table, User.__table__)
         check_constraints = {
             item['name'] for item in inspector.get_check_constraints('users')
@@ -221,6 +253,7 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             if isinstance(constraint, CheckConstraint)
         }
         assert database_checks == model_checks
+
         database_unique_columns = {
             item['name']: item['column_names']
             for item in inspector.get_unique_constraints('users')
@@ -306,3 +339,55 @@ def test_membership_constraints(test_db_path: Path) -> None:
 
         # Допустимая роль member также сохраняется.
         add_membership(206, user_ids[3], club_ids[1], 'member')
+
+
+def test_dance_class_constraints(test_db_path: Path) -> None:
+    """Проверяет уникальность и значения полей класса мастерства."""
+    result = run_alembic(test_db_path, 'upgrade', 'head')
+    assert result.returncode == 0, result.stderr
+
+    with sqlite3.connect(test_db_path) as connection:
+        connection.execute(
+            'INSERT INTO dance_classes (id, code, "order") VALUES (?, ?, ?)',
+            ('00000000000000000000000000000001', 'E', 7),
+        )
+
+        row = connection.execute(
+            'SELECT code, "order", note, is_active '
+            'FROM dance_classes WHERE code = ?',
+            ('E',),
+        ).fetchone()
+        assert row == ('E', 7, None, 1)
+
+        # Код должен быть уникальным.
+        with pytest.raises(
+            sqlite3.IntegrityError,
+            match=r'UNIQUE constraint failed: dance_classes\.code',
+        ):
+            connection.execute(
+                'INSERT INTO dance_classes (id, code, "order") '
+                'VALUES (?, ?, ?)',
+                ('00000000000000000000000000000002', 'E', 8),
+            )
+
+        # Порядок должен быть уникальным независимо от кода.
+        with pytest.raises(
+            sqlite3.IntegrityError,
+            match=r'UNIQUE constraint failed: dance_classes\.order',
+        ):
+            connection.execute(
+                'INSERT INTO dance_classes (id, code, "order") '
+                'VALUES (?, ?, ?)',
+                ('00000000000000000000000000000003', 'D', 7),
+            )
+
+        # Другая пара code и order допустима.
+        connection.execute(
+            'INSERT INTO dance_classes (id, code, "order", note) '
+            'VALUES (?, ?, ?, ?)',
+            ('00000000000000000000000000000004', 'D', 8, 'Примечание'),
+        )
+        count = connection.execute(
+            'SELECT COUNT(*) FROM dance_classes'
+        ).fetchone()
+        assert count == (2,)
