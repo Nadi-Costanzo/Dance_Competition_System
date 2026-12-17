@@ -124,6 +124,15 @@ CITY_MAX_LENGTH: int = 100
 ADDRESS_MAX_LENGTH: int = 255
 """Максимальная длина поля адрес клуба."""
 
+
+class ClubMembershipRole(StrEnum):
+    """Роли пользователя в клубе."""
+
+    LEADER = 'leader'
+    COACH = 'coach'
+    MEMBER = 'member'
+
+
 # JWT и аутентификация пользователей
 
 ACCESS_TOKEN_LIFETIME_HOURS = 12

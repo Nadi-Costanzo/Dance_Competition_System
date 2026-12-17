@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import cast
 
+import pytest
 from sqlalchemy import (
     CheckConstraint,
     Table,
@@ -145,6 +146,45 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
             (('user_id',), 'users', ('id',)),
             (('club_id',), 'clubs', ('id',)),
         }
+        membership_indexes = {
+            index['name']: index
+            for index in inspector.get_indexes('club_memberships')
+        }
+        assert set(membership_indexes) == {
+            'uq_club_memberships_one_club_per_user',
+            'uq_club_memberships_one_leader_per_club',
+        }
+
+        user_index = membership_indexes[
+            'uq_club_memberships_one_club_per_user'
+        ]
+        assert user_index['unique']
+        assert user_index['column_names'] == ['user_id']
+
+        leader_index = membership_indexes[
+            'uq_club_memberships_one_leader_per_club'
+        ]
+        assert leader_index['unique']
+        assert leader_index['column_names'] == ['club_id']
+
+        membership_uniques = {
+            constraint['name']: constraint['column_names']
+            for constraint in inspector.get_unique_constraints(
+                'club_memberships'
+            )
+        }
+        assert membership_uniques == {
+            'uq_club_memberships_user_id_club_id': ['user_id', 'club_id'],
+        }
+
+        membership_checks = {
+            constraint['name']
+            for constraint in inspector.get_check_constraints(
+                'club_memberships'
+            )
+        }
+        assert membership_checks == {'ck_club_memberships_valid_role'}
+
         indexes = {item['name'] for item in inspector.get_indexes('users')}
         assert indexes == {'ix_users_name', 'ix_users_surname'}
 
@@ -209,3 +249,60 @@ def test_roundtrip_upgrade_downgrade_upgrade(test_db_path: Path) -> None:
         }
     finally:
         engine.dispose()
+
+
+def test_membership_constraints(test_db_path: Path) -> None:
+    """Проверяет ограничения членства в мигрированной SQLite-базе."""
+    result = run_alembic(test_db_path, 'upgrade', 'head')
+    assert result.returncode == 0, result.stderr
+
+    with sqlite3.connect(test_db_path) as connection:
+        connection.execute('PRAGMA foreign_keys=ON')
+
+        user_ids = [f'{number:032x}' for number in range(1, 5)]
+        club_ids = [f'{number:032x}' for number in range(101, 103)]
+
+        for number, user_id in enumerate(user_ids, start=1):
+            connection.execute(
+                'INSERT INTO users (id, email, surname, name) '
+                'VALUES (?, ?, ?, ?)',
+                (user_id, f'user{number}@example.com', 'Иванов', 'Иван'),
+            )
+
+        for club_id in club_ids:
+            connection.execute(
+                'INSERT INTO clubs (id, name, city) VALUES (?, ?, ?)',
+                (club_id, 'Клуб', 'Москва'),
+            )
+
+        def add_membership(
+            membership_id: int,
+            user_id: str,
+            club_id: str,
+            role: str,
+        ) -> None:
+            """Добавляет членство напрямую через SQL."""
+            connection.execute(
+                'INSERT INTO club_memberships (id, user_id, club_id, role) '
+                'VALUES (?, ?, ?, ?)',
+                (f'{membership_id:032x}', user_id, club_id, role),
+            )
+
+        # Руководитель и тренер могут состоять в одном клубе.
+        add_membership(201, user_ids[0], club_ids[0], 'leader')
+        add_membership(202, user_ids[1], club_ids[0], 'coach')
+
+        # Второй руководитель в том же клубе запрещён.
+        with pytest.raises(sqlite3.IntegrityError):
+            add_membership(203, user_ids[2], club_ids[0], 'leader')
+
+        # Пользователь не может состоять во втором клубе.
+        with pytest.raises(sqlite3.IntegrityError):
+            add_membership(204, user_ids[0], club_ids[1], 'member')
+
+        # Неизвестная роль запрещена CHECK-ограничением.
+        with pytest.raises(sqlite3.IntegrityError, match='CHECK constraint'):
+            add_membership(205, user_ids[3], club_ids[1], 'manager')
+
+        # Допустимая роль member также сохраняется.
+        add_membership(206, user_ids[3], club_ids[1], 'member')
