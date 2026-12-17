@@ -165,3 +165,21 @@ RESET_USER_PASSWORD_RESPONSES: ResponsesDict = {
         'description': 'Ошибка записи пароля в файл после сброса',
     },
 }
+POST_CLUBS_RESPONSES: ResponsesDict = {
+    **ADMIN_ONLY_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        'model': ErrorResponse,
+        'description': 'Выбранный руководитель не найден',
+    },
+    status.HTTP_409_CONFLICT: {
+        'model': ErrorResponse,
+        'description': 'Выбранный пользователь уже состоит в клубе',
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        'description': (
+            'Неактивного пользователя нельзя назначить руководителем '
+            '(CLUB_LEADER_INACTIVE); ошибка валидации тела запроса '
+            'возвращается в стандартном формате FastAPI'
+        ),
+    },
+}
